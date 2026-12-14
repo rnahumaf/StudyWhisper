@@ -10,6 +10,12 @@ Perguntas usa o pipeline abaixo. Transcrição usa apenas STT e mantém o alinha
 
 A abertura de um histórico antigo remove os campos de reescrita dos registros por substituição atômica de cada arquivo e descarta os arquivos de progresso dessa função. Os segmentos originais, seus timestamps e a consolidação das sobreposições continuam no histórico.
 
+## Fluxo do modo Transcrição
+
+Desde a versão 0.1.27, o perfil padrão de `RecordingSession` usa blocos de 30 segundos (480.000 amostras a 16 kHz), com 1 segundo compartilhado entre blocos consecutivos e sem prévia inicial. Os três primeiros intervalos são 0–30 s, 29–59 s e 58–88 s. O buffer reutiliza apenas as 16.000 amostras da borda e zera o restante. A captura inclui silêncio e envia apenas ao STT, em série. A fila admite até 120 segundos de áudio pendente, contando as sobreposições.
+
+Ao parar ou perder a entrada, a sessão só enfileira o trecho final se recebeu amostras novas. Após uma interrupção, o próximo bloco começa sem áudio da entrada anterior. O contador de tempo monitorado soma as amostras novas. O de cortes conta os blocos enfileirados com áudio em comum, e o de STT soma a duração de cada tentativa HTTP. O histórico mantém o perfil original de cada sessão e as marcações de tempo que o serviço forneceu.
+
 ## Fluxo do modo Perguntas
 
 ```mermaid

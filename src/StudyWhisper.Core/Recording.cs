@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Runtime.InteropServices;
 namespace StudyWhisper.Core;
 
 public enum RecordingState { Recording, Stopping, Completed, Interrupted }
@@ -184,7 +183,7 @@ public sealed class RecordingJournal
     }
 }
 
-/// <summary>Continuous overlapping PCM windows and a revisable first preview. Serial STT only; no VAD/JEV or queue eviction.</summary>
+/// <summary>Continuous overlapping PCM windows with an optional first preview. Serial STT only; no VAD/JEV or queue eviction.</summary>
 public sealed class RecordingSession : IDisposable
 {
     private sealed record Work(long Sequence,double From,double To,byte[] Wav,long Section);
@@ -192,14 +191,16 @@ public sealed class RecordingSession : IDisposable
     private readonly RecordingJournal journal;
     private readonly IStudyApi api;
     private readonly Queue<Work> queue=new();
-    private readonly List<short> buffer=new();
+    private readonly SessionCounters? counters;
+    private readonly short[] buffer;
+    private int buffered;
+    private bool previewPending;
     private readonly CancellationTokenSource lifetime=new();
     private readonly List<RecordedSegment> segments=new();
     private readonly DateTimeOffset started=DateTimeOffset.UtcNow;
     private readonly string model;
     private readonly RecordingProfile profile;
-    private long samples,sequence,section,sectionStart,lastQueuedEnd,lastAccepted,acceptedSection,queuedSamples;
-    private bool firstFullWindow;
+    private long samples,sequence,section,lastQueuedEnd,lastAccepted,acceptedSection,queuedSamples;
     private bool accepting=true,busy,disposed,hasGaps;
     private bool storageFailed,remoteFailed;
     private string notice="";
@@ -213,40 +214,58 @@ public sealed class RecordingSession : IDisposable
     public RecordingSnapshot Snapshot {get{lock(sync)return new(Id,started,model,state,segments.ToArray(),notice,profile);}}
     public bool Accepting {get{lock(sync)return accepting&&!disposed;}}
     public Task WhenIdle {get{lock(sync)return stopTask is null?drained.Task:Task.WhenAll(drained.Task,stopTask);}}
-    public RecordingSession(RecordingJournal journal,IStudyApi api,string model,RecordingProfile? profile=null){this.journal=journal;this.api=api;this.model=model;this.profile=profile??new();this.profile.Validate();Id=journal.Create(model,this.profile);}
+    public RecordingSession(RecordingJournal journal,IStudyApi api,string model,RecordingProfile? profile=null,SessionCounters? counters=null)
+    {
+        this.journal=journal;this.api=api;this.model=model;this.counters=counters;
+        this.profile=profile??new();this.profile.Validate();
+        buffer=new short[this.profile.WindowSeconds*Vad.Rate];
+        previewPending=this.profile.PreviewSeconds>0;
+        Id=journal.Create(model,this.profile);
+    }
     public void Push(ReadOnlySpan<short> pcm)
     {
         lock(sync)
         {
-            if(!accepting||disposed)return;
-            foreach(var sample in pcm)
+            while(accepting&&!disposed&&!pcm.IsEmpty)
             {
-                if(!accepting)break;buffer.Add(sample);samples++;
-                if(!firstFullWindow&&profile.PreviewSeconds>0&&samples-sectionStart==profile.PreviewSeconds*Vad.Rate)Enqueue();
-                if(buffer.Count==profile.WindowSeconds*Vad.Rate){Enqueue();RetainOverlap();firstFullWindow=true;}
+                var limit=previewPending?profile.PreviewSeconds*Vad.Rate:buffer.Length;
+                var count=Math.Min(pcm.Length,limit-buffered);
+                pcm[..count].CopyTo(buffer.AsSpan(buffered));
+                buffered+=count;samples+=count;pcm=pcm[count..];
+                counters?.Monitor(count);
+                if(buffered<limit)continue;
+                Enqueue();
+                if(previewPending)previewPending=false;
+                else RetainOverlap();
             }
         }
     }
     private void Enqueue()
     {
-        if(buffer.Count==0||samples==lastQueuedEnd)return;
-        var from=(double)(samples-buffer.Count)/Vad.Rate;var to=(double)samples/Vad.Rate;var id=++sequence;
+        // Stop and recovery must never upload the retained overlap alone.
+        if(buffered==0||samples==lastQueuedEnd)return;
+        var start=samples-buffered;
+        var from=(double)start/Vad.Rate;var to=(double)samples/Vad.Rate;var id=++sequence;
         // Backpressure stops capture explicitly instead of evicting earlier segments.
-        if(queuedSamples+buffer.Count>120*Vad.Rate)
+        if(queuedSamples+buffered>120*Vad.Rate)
         {
             Gap(id,from,to,"fila de transcrição cheia; gravação interrompida");ClearBuffer();accepting=false;state=RecordingState.Stopping;Changed?.Invoke();StopRequested?.Invoke();return;
         }
         if(!Persist(new("queued",DateTimeOffset.UtcNow,id,from,to))){segments.Add(new(id,from,to,"","armazenamento indisponível; bloco não enviado",false));ClearBuffer();Changed?.Invoke();StopRequested?.Invoke();return;}
-        segments.Add(new(id,from,to,"","",true));var wav=Wav.Encode(CollectionsMarshal.AsSpan(buffer));
-        queue.Enqueue(new(id,from,to,wav,section));queuedSamples+=buffer.Count;lastQueuedEnd=samples;
+        segments.Add(new(id,from,to,"","",true));var wav=Wav.Encode(buffer.AsSpan(0,buffered));
+        queue.Enqueue(new(id,from,to,wav,section));queuedSamples+=buffered;
+        if(start<lastQueuedEnd)counters?.Boundary();
+        lastQueuedEnd=samples;
         if(!busy){busy=true;drained=new(TaskCreationOptions.RunContinuationsAsynchronously);_=Task.Run(DrainAsync);}
         Changed?.Invoke();
     }
-    private void ClearBuffer(){CollectionsMarshal.AsSpan(buffer).Clear();buffer.Clear();}
+    private void ClearBuffer(){buffer.AsSpan(0,buffered).Clear();buffered=0;}
     private void RetainOverlap()
     {
-        var count=Math.Min(buffer.Count,profile.OverlapSeconds*Vad.Rate);var tail=count==0?Array.Empty<short>():CollectionsMarshal.AsSpan(buffer)[^count..].ToArray();
-        ClearBuffer();buffer.AddRange(tail);Array.Clear(tail);
+        var count=Math.Min(buffered,profile.OverlapSeconds*Vad.Rate);
+        buffer.AsSpan(buffered-count,count).CopyTo(buffer);
+        buffer.AsSpan(count,buffered-count).Clear();
+        buffered=count;
     }
     private void Revise(params RecordingRevision[] revisions)
     {
@@ -327,7 +346,8 @@ public sealed class RecordingSession : IDisposable
         lock(sync)
         {
             if(!accepting||disposed)return;
-            Enqueue();ClearBuffer();section++;sectionStart=samples;firstFullWindow=false;Gap(++sequence,(double)samples/Vad.Rate,(double)samples/Vad.Rate,"entrada de áudio interrompida; duração da lacuna desconhecida");Changed?.Invoke();
+            Enqueue();ClearBuffer();section++;previewPending=profile.PreviewSeconds>0;
+            Gap(++sequence,(double)samples/Vad.Rate,(double)samples/Vad.Rate,"entrada de áudio interrompida; duração da lacuna desconhecida");Changed?.Invoke();
         }
     }
     public Task StopAsync()

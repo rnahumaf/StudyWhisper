@@ -120,6 +120,89 @@ Add("Session counters distinguish unknown, partial and reported zero cost",()=>{
     var c=new SessionCounters();c.Monitor(32000);c.Speech(512);c.Call("audio/transcriptions",1.5);c.Call("decisions");c.Cost(0);var s=c.Snapshot();Assert(s.MonitoredSeconds==2&&s.SttSeconds==1.5&&s.CostReports==1&&s.ReportedCost==0&&s.CostText.Contains("restante desconhecido"));
     Assert(new SessionCounters().Snapshot().CostText.Contains("desconhecido"));c.Cost(.0002m);Assert(c.Snapshot().CostText.Contains("cobertura completa"));
 });
+void RecordingTest(string name,Func<RecordingJournal,Task> run)=>Async(name,async()=>{
+    var root=Directory.CreateTempSubdirectory("StudyWhisper-recording-test-");
+    try{await run(new RecordingJournal(root.FullName));}
+    finally{root.Delete(true);}
+});
+RecordingTest("Continuous STT sends 30 s windows every 29 s and only the remaining tail on stop",async journal=>{
+    var counters=new SessionCounters();var handler=new MockHttp();using var http=new HttpClient(handler);
+    var settings=new Settings();var api=new OpenRouter(http,()=>"TEST-ONLY",settings,counters:counters);
+    using var session=new RecordingSession(journal,api,settings.SttModel,counters:counters);
+    var pcm=new short[60*Vad.Rate];
+    new Random(27).NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(pcm.AsSpan()));
+    session.Push(pcm.AsSpan(0,30*Vad.Rate-1));
+    Assert(session.Snapshot.Segments.Count==0&&handler.Paths.Count==0,"Unexpected early preview");
+    session.Push(pcm.AsSpan(30*Vad.Rate-1,1));
+    Assert(session.Snapshot.Segments.Count==1);
+    session.Push(pcm.AsSpan(30*Vad.Rate));
+    Assert(session.Snapshot.Segments.Count==2);
+    await session.StopAsync();
+    var saved=journal.Read(session.Id);
+    Assert(saved.State==RecordingState.Completed&&saved.Profile==new RecordingProfile(30,1,0));
+    var windows=new[]{(From:0,To:30),(From:29,To:59),(From:58,To:60)};
+    Assert(saved.Segments.Select(s=>(s.From,s.To)).SequenceEqual(windows.Select(w=>((double)w.From,(double)w.To))));
+    Assert(handler.Paths.Count==3&&handler.Paths.All(p=>p=="/api/v1/audio/transcriptions"));
+    for(var i=0;i<windows.Length;i++)
+    {
+        var (from,to)=windows[i];
+        var wav=Convert.FromBase64String(handler.Bodies[i].GetProperty("input_audio").GetProperty("data").GetString()!);
+        Assert(wav.SequenceEqual(Wav.Encode(pcm.AsSpan(from*Vad.Rate,(to-from)*Vad.Rate))),"Unexpected PCM in window "+i);
+    }
+    Assert(counters.Snapshot() is {MonitoredSeconds:60,SttSeconds:62,SttCalls:3,Calls:3,Boundaries:2});
+    Assert(saved.NeedsReview&&saved.Segments.All(s=>s.Text==s.OriginalText&&s.Text.Length>0),"Missing timestamps must preserve both hypotheses");
+});
+RecordingTest("Stopping twice at an exact boundary never sends just the overlap",async journal=>{
+    var api=new MockApi{BlockedStage="stt"};var counters=new SessionCounters();
+    using var session=new RecordingSession(journal,api,"mock/stt",counters:counters);
+    session.Push(new short[59*Vad.Rate]);
+    await api.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    var first=session.StopAsync();var second=session.StopAsync();
+    api.Release.SetResult();await Task.WhenAll(first,second);
+    Assert(api.Calls.SequenceEqual(new[]{"stt","stt"})&&session.Snapshot.State==RecordingState.Completed);
+    Assert(counters.Snapshot() is {MonitoredSeconds:59,Boundaries:1});
+});
+RecordingTest("Capture gaps flush fresh audio once and reset overlap across devices",async journal=>{
+    var api=new MockApi();var counters=new SessionCounters();
+    using var session=new RecordingSession(journal,api,"mock/stt",counters:counters);
+    session.Push(new short[30*Vad.Rate]);session.CaptureGap();
+    session.Push(new short[10*Vad.Rate]);session.CaptureGap();
+    session.Push(new short[Vad.Rate]);await session.StopAsync();
+    var saved=journal.Read(session.Id);
+    Assert(saved.State==RecordingState.Interrupted&&saved.Segments.Count(s=>s.Note.Length>0)==2);
+    Assert(saved.Segments.Where(s=>s.Note.Length==0).Select(s=>(s.From,s.To)).SequenceEqual(new[]{(0d,30d),(30d,40d),(40d,41d)}));
+    Assert(api.Calls.Count==3&&counters.Snapshot() is {MonitoredSeconds:41,Boundaries:0});
+});
+RecordingTest("Short recordings wait for stop and legacy profiles keep their original timing",async journal=>{
+    var api=new MockApi();
+    using var shortSession=new RecordingSession(journal,api,"mock/stt");
+    shortSession.Push(new short[12*Vad.Rate]);Assert(shortSession.Snapshot.Segments.Count==0);
+    await shortSession.StopAsync();
+    Assert(api.Calls.Count==1&&journal.Read(shortSession.Id).Segments.Single() is {From:0,To:12});
+    var legacy=new RecordingProfile(12,3,6);
+    using var old=new RecordingSession(journal,api,"mock/stt",legacy);
+    old.Push(new short[12*Vad.Rate]);await old.StopAsync();
+    var saved=journal.Read(old.Id);
+    Assert(saved.Profile==legacy&&saved.Segments.Count==2&&saved.Segments[0] is {To:6,Superseded:true}&&saved.Segments[1].To==12);
+});
+Add("A one-second edge reconciles a timed word without erasing a later repetition or flagging silence",()=>{
+    var first=new RecordedSegment(1,0,30,"aula hoje","",false,true,OriginalText:"aula hoje",
+        Words:new[]{new TranscriptWord("aula",28,28.5),new TranscriptWord("hoje",29.2,29.5)});
+    var second=new RecordedSegment(2,29,59,"hoje hoje","",false,true,OriginalText:"hoje hoje",
+        Words:new[]{new TranscriptWord("hoje",.2,.5),new TranscriptWord("hoje",2,2.3)});
+    var changes=RecordingBoundary.Reconcile(first,second);
+    Assert(changes is [{Text:"aula hoje"},{Text:"hoje"}]);
+    var silence=first with{Text="",OriginalText="",Words=null};
+    Assert(RecordingBoundary.Reconcile(silence,second) is [{NeedsReview:false}]);
+});
+RecordingTest("An STT failure does not resend a full window or start a final paid call",async journal=>{
+    var handler=new MockHttp{Error=HttpStatusCode.PaymentRequired};using var http=new HttpClient(handler);
+    using var session=new RecordingSession(journal,new OpenRouter(http,()=>"TEST-ONLY",new()),"mock/stt");
+    session.Push(new short[31*Vad.Rate]);await session.WhenIdle;
+    Assert(!session.Accepting);await session.StopAsync();
+    Assert(handler.Paths.Count==1&&session.Snapshot.State==RecordingState.Interrupted);
+    Assert(session.Snapshot.Segments.Last() is {From:30,To:31,Pending:false});
+});
 Add("Isolated neural spike does not hide a locally rejected acoustic episode",()=>{
     var counters=new SessionCounters();using var gate=new SpeechGate(new ScriptProbability(i=>i==0?.6f:0),counters);
     for(var f=0;f<100;f++)Assert(gate.Push(Enumerable.Repeat((short)(f<50?6000:0),320).ToArray()) is null);

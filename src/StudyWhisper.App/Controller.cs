@@ -240,7 +240,7 @@ public sealed class Controller : IDisposable
             Pause();var version=++modeVersion;Orb.SetRecordingState("Preparando transcrição…");await Task.WhenAll(pipeline.WhenIdle,interruptedRecordingIdle);
             if(disposed||version!=modeVersion)return;
             if(!Demo)activeKey=Store.ReadKey();
-            var current=new RecordingSession(recordings,Demo?demoApi:new OpenRouter(http,()=>activeKey,Settings,tracker,counters:Counters),Settings.SttModel);
+            var current=new RecordingSession(recordings,Demo?demoApi:new OpenRouter(http,()=>activeKey,Settings,tracker,counters:Counters),Settings.SttModel,counters:Counters);
             current.Changed+=()=>Dispatch(()=>{if(!disposed&&ReferenceEquals(recording,current))RefreshRecording();});
             current.StopRequested+=()=>Dispatch(()=>{if(!disposed&&ReferenceEquals(recording,current))_=StopRecordingAsync();});
             lock(audioLock){recording=current;gate?.Reset();demoVad?.Reset();}

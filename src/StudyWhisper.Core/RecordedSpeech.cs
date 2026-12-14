@@ -9,7 +9,7 @@ public interface IRecordingApi
 {
     Task<RecordedTranscript> TranscribeRecordingAsync(byte[] wav,CancellationToken token);
 }
-public sealed record RecordingProfile(int WindowSeconds=12,int OverlapSeconds=3,int PreviewSeconds=6)
+public sealed record RecordingProfile(int WindowSeconds=30,int OverlapSeconds=1,int PreviewSeconds=0)
 {
     public void Validate(){if(WindowSeconds is < 3 or > 30||OverlapSeconds<0||OverlapSeconds>=WindowSeconds||PreviewSeconds<0||PreviewSeconds>=WindowSeconds)throw new ArgumentException("Janelas de gravação inválidas.");}
 }
@@ -42,14 +42,14 @@ public static class RecordingBoundary
     }
     public static RecordingRevision[]? Reconcile(RecordedSegment previous,RecordedSegment current)
     {
-        if(current.OriginalText.Length==0)return new[]{new RecordingRevision(previous.Sequence,previous.Text,false,previous.NeedsReview,previous.ContentStart)};
-        if(current.From>=previous.To)return new[]{new RecordingRevision(previous.Sequence,previous.Text,false,previous.NeedsReview,previous.ContentStart)};
+        if(current.OriginalText.Length==0||previous.OriginalText.Length==0||current.From>=previous.To)
+            return new[]{new RecordingRevision(previous.Sequence,previous.Text,false,previous.NeedsReview,previous.ContentStart)};
         // Extra acoustic coverage alone does not prove the preview's words survived recognition.
         if(Math.Abs(current.From-previous.From)<.001&&current.To>=previous.To)
         {
             var preview=Words.Matches(previous.OriginalText).Select(m=>Normalize(m.Value)).ToArray();
             var replacement=Words.Matches(current.OriginalText).Select(m=>Normalize(m.Value)).ToArray();
-            if(previous.OriginalText.Length==0||preview.Length>0&&replacement.Take(preview.Length).SequenceEqual(preview))
+            if(preview.Length>0&&replacement.Take(preview.Length).SequenceEqual(preview))
                 return new[]{new RecordingRevision(previous.Sequence,"",false,false,0,true)};
             return null;
         }
