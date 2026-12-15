@@ -10,6 +10,7 @@ public sealed record Settings
     public bool StartWithWindows { get; init; }
     public bool RequireZdr { get; init; } = true;
     public bool EnableWebSearch { get; init; } = true;
+    public bool FilterRecordingSilence { get; init; } = true;
     public bool ReduceMotion { get; init; }
     public int CloseSeconds { get; init; } = 25;
     public double VadThreshold { get; init; } = 0.018; // Legacy settings compatibility/demo only; production uses SpeechProbability.

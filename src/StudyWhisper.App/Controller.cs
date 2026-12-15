@@ -48,7 +48,6 @@ public sealed class Controller : IDisposable
     private bool disposed;
     private readonly RecordingJournal recordings;
     private RecordingSession? recording;
-    private bool savedRecordingsLoaded;
     private readonly Dictionary<string,RecordingSnapshot> completedRecordings=new();
     private long modeVersion;
     private Task interruptedRecordingIdle=Task.CompletedTask;
@@ -174,28 +173,23 @@ public sealed class Controller : IDisposable
         if(updateSession.WasListening&&DependencyStatus.Available)ToggleCapture();else if(!updateSession.WasListening)Store.CompleteUpdateSession();
     }
     public IReadOnlyList<Turn> History=>pipeline.History;
+    internal async Task LoadSavedRecordingsAsync()
+    {
+        var saved=await Task.Run(recordings.ReadAll);
+        if(disposed)return;
+        foreach(var item in saved)
+        {
+            // A live or just-finished session always has fresher data than the background read.
+            if(item.Id!=recording?.Id)completedRecordings.TryAdd(item.Id,item);
+        }
+    }
     public IReadOnlyList<RecordingSnapshot> Recordings
     {
         get
         {
-            var notice="";
-            if(!savedRecordingsLoaded)
-            {
-                try
-                {
-                    foreach(var saved in recordings.ReadAll())completedRecordings.TryAdd(saved.Id,saved);
-                    savedRecordingsLoaded=true;
-                }
-                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
-                {
-                    if(completedRecordings.Count==0&&recording is null)throw;
-                    notice="Não foi possível ler todo o histórico do disco.";
-                }
-            }
             var live=recording?.Snapshot;
             var snapshots=completedRecordings.Values.Where(s=>s.Id!=live?.Id);
             if(live is not null)snapshots=snapshots.Append(live);
-            if(notice.Length>0)snapshots=snapshots.Select(s=>s with{Notice=(s.Notice+" "+notice).Trim()});
             return snapshots.OrderByDescending(s=>s.Started).ToArray();
         }
     }
@@ -207,7 +201,7 @@ public sealed class Controller : IDisposable
         changingMode?"Preparando captura…":Orb.RecordingLabel.Length>0?Orb.RecordingLabel:
         Orb.CurrentStatus.Phase==Phase.Paused?"Microfone desligado":
         MonitoringEnabled&&Orb.CurrentStatus.Phase==Phase.Listening?"Ouvindo perguntas":Orb.CurrentStatus.Message;
-    private string ModePage=>SelectedMode==StudyMode.Questions?"Perguntas":"Transcrições";
+    private string ModePage=>SelectedMode==StudyMode.Questions?"Respostas":"Transcrições";
     private void OpenPage(string page){Popover.Hide();dashboard??=new DashboardWindow(this);dashboard.Open(page);}
     public void ShowPanel()=>OpenPage(ModePage);
     private void TogglePanel()
@@ -222,6 +216,7 @@ public sealed class Controller : IDisposable
         if(disposed||!CanSelectMode||mode==SelectedMode)return;
         SelectedMode=mode;
         Popover.Hide();
+        if(dashboard?.DisplaysContent==true)dashboard.ShowModePage(ModePage);
         UpdateControls();
     }
     public void ToggleCapture()
@@ -240,7 +235,8 @@ public sealed class Controller : IDisposable
             Pause();var version=++modeVersion;Orb.SetRecordingState("Preparando transcrição…");await Task.WhenAll(pipeline.WhenIdle,interruptedRecordingIdle);
             if(disposed||version!=modeVersion)return;
             if(!Demo)activeKey=Store.ReadKey();
-            var current=new RecordingSession(recordings,Demo?demoApi:new OpenRouter(http,()=>activeKey,Settings,tracker,counters:Counters),Settings.SttModel,counters:Counters);
+            var current=new RecordingSession(recordings,Demo?demoApi:new OpenRouter(http,()=>activeKey,Settings,tracker,counters:Counters),
+                Settings.SttModel,counters:Counters,detector:!Demo&&Settings.FilterRecordingSilence?CreateRecordingDetector:null);
             current.Changed+=()=>Dispatch(()=>{if(!disposed&&ReferenceEquals(recording,current))RefreshRecording();});
             current.StopRequested+=()=>Dispatch(()=>{if(!disposed&&ReferenceEquals(recording,current))_=StopRecordingAsync();});
             lock(audioLock){recording=current;gate?.Reset();demoVad?.Reset();}
@@ -248,11 +244,21 @@ public sealed class Controller : IDisposable
             if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage,current.Id);
             if(!Demo){healthTimer.Start();capture.Start();}
         }
+        catch(NativeDependencyException ex){ShowDependencyProblem(ex.Problem);}
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             Pause();Orb.SetStatus(new(Phase.Error,"Não foi possível iniciar a gravação. Confira a chave e o armazenamento local."));
         }
         finally{changingMode=false;if(recording is null)Orb.SetRecordingState("");UpdateControls();}
+    }
+    private static ISpeechProbability CreateRecordingDetector()
+    {
+        try{return NativeRuntime.Create(NativeRuntime.Check());}
+        catch(NativeDependencyException){throw;}
+        catch(Exception ex) when(ex is not OutOfMemoryException)
+        {
+            throw new NativeDependencyException(new(false,Array.Empty<string>(),"O filtro de silêncio não iniciou. Confira a instalação ou desative o filtro em Configurações."),ex);
+        }
     }
     public async Task StopRecordingAsync()
     {

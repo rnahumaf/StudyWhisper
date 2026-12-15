@@ -125,6 +125,127 @@ void RecordingTest(string name,Func<RecordingJournal,Task> run)=>Async(name,asyn
     try{await run(new RecordingJournal(root.FullName));}
     finally{root.Delete(true);}
 });
+Add("Existing settings turn on silence filtering and an explicit opt-out persists",()=>{
+    Assert(JsonSerializer.Deserialize<Settings>("{}")!.FilterRecordingSilence);
+    Assert(!JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new Settings{FilterRecordingSilence=false}))!.FilterRecordingSilence);
+});
+RecordingTest("Real Silero skips a full minute of silence, including overlap and stop",async journal=>{
+    var counters=new SessionCounters();var api=new MockApi();
+    using var session=new RecordingSession(journal,api,"mock/stt",counters:counters,detector:()=>new Silero());
+    session.Push(new short[60*Vad.Rate]);await session.StopAsync();
+    var saved=journal.Read(session.Id);
+    Assert(api.Calls.Count==0&&saved.Segments.Count==0&&saved.State==RecordingState.Completed);
+    Assert(counters.Snapshot() is {MonitoredSeconds:60,SilentWindows:3,FilteredSeconds:62,Boundaries:0});
+});
+RecordingTest("Real Silero skips fan noise, typing and repeated clicks but keeps a short phrase over the noise",async journal=>{
+    var pcm=new short[60*Vad.Rate];var random=new Random(7384);
+    for(var i=0;i<pcm.Length;i++)
+    {
+        var phase=2*Math.PI*60*i/Vad.Rate;
+        pcm[i]=(short)(220*Math.Sin(phase)+180*Math.Sin(2*phase)+random.Next(-300,301));
+    }
+    for(var i=0;i<pcm.Length-320;i+=random.Next(1600,4600))
+        for(var j=0;j<320;j++)pcm[i+j]+=(short)(random.Next(-6000,6001)*Math.Exp(-j/78d));
+
+    var counters=new SessionCounters();var api=new MockApi();
+    using(var noise=new RecordingSession(journal,api,"mock/stt",counters:counters,detector:()=>new Silero()))
+    {
+        noise.Push(pcm);await noise.StopAsync();
+        Assert(api.Calls.Count==0&&journal.Read(noise.Id).Segments.Count==0);
+        Assert(counters.Snapshot() is {MonitoredSeconds:60,DetectedSpeechSeconds:0,SilentWindows:3,FilteredSeconds:62});
+    }
+    var phrase=AudioFixtures.Load(Path.Combine(AppContext.BaseDirectory,"fixtures","pt-BR-short-question.wav"));
+    var offset=38*Vad.Rate;
+    for(var i=0;i<phrase.Length;i++)pcm[offset+i]+=(short)(phrase[i]*.25);
+    var handler=new MockHttp();using var http=new HttpClient(handler);
+    using(var speech=new RecordingSession(journal,new OpenRouter(http,()=>"TEST-ONLY",new()),"mock/stt",detector:()=>new Silero()))
+    {
+        speech.Push(pcm);await speech.StopAsync();
+        var wav=Convert.FromBase64String(handler.Bodies.Single().GetProperty("input_audio").GetProperty("data").GetString()!);
+        Assert(wav.Length<44+3*Vad.Rate*2&&wav.AsSpan(44).IndexOf(Wav.Encode(pcm.AsSpan(offset,phrase.Length)).AsSpan(44))>=0);
+    }
+    Array.Clear(pcm);
+    for(var i=0;i<pcm.Length;i+=1600)
+        for(var j=0;j<8;j++)pcm[i+j]=(short)(j%2==0?25000:-25000);
+    using var clicks=new RecordingSession(journal,api,"mock/stt",detector:()=>new Silero());
+    clicks.Push(pcm);await clicks.StopAsync();
+    Assert(api.Calls.Count==0&&journal.Read(clicks.Id).Segments.Count==0);
+});
+RecordingTest("Real Silero preserves short, soft and boundary speech without splitting requests at pauses",async journal=>{
+    var counters=new SessionCounters();var handler=new MockHttp();using var http=new HttpClient(handler);
+    using var session=new RecordingSession(journal,new OpenRouter(http,()=>"TEST-ONLY",new(),counters:counters),"mock/stt",
+        counters:counters,detector:()=>new Silero());
+    var pcm=new short[60*Vad.Rate];
+    var phrases=new List<short[]>();
+    foreach(var (name,second,gain) in new[]{("short-question",4,1.0),("comment",13,.025),("question",28,1.0),("short-question",52,.04)})
+    {
+        var speech=AudioFixtures.Load(Path.Combine(AppContext.BaseDirectory,"fixtures","pt-BR-"+name+".wav"))
+            .Select(s=>(short)(s*gain)).ToArray();
+        speech.CopyTo(pcm,second*Vad.Rate);phrases.Add(speech);
+    }
+    for(var i=0;i<pcm.Length;i+=Vad.FrameSamples)session.Push(pcm.AsSpan(i,Vad.FrameSamples));
+    await session.StopAsync();
+    var audio=handler.Bodies.Select(body=>Convert.FromBase64String(body.GetProperty("input_audio").GetProperty("data").GetString()!)[44..]).ToArray();
+    Assert(audio.Length==2&&counters.Snapshot() is {SttCalls:2,MonitoredSeconds:60,SilentWindows:1,Boundaries:1});
+    Assert(audio[0].AsSpan(^32000).SequenceEqual(audio[1].AsSpan(0,32000)));
+    var joined=audio[0].Concat(audio[1].Skip(32000)).ToArray();
+    foreach(var phrase in phrases)
+    {
+        var first=Array.FindIndex(phrase,s=>s!=0);var last=Array.FindLastIndex(phrase,s=>s!=0);
+        Assert(first>=0&&joined.AsSpan().IndexOf(Wav.Encode(phrase.AsSpan(first,last-first+1)).AsSpan(44))>=0,"Missing or altered speech");
+    }
+    var usage=counters.Snapshot();
+    Assert(usage.SttSeconds<30&&Math.Abs(usage.FilteredSeconds+usage.SttSeconds-62)<.001);
+    Console.WriteLine($"Offline STT: {usage.SttSeconds:0.000} s sent, {usage.FilteredSeconds:0.000} s trimmed from 62 s.");
+});
+RecordingTest("Confirmed quiet speech keeps the onset, word times and exact WAV length across removed pauses",async journal=>{
+    var handler=new MockHttp{TranscriptJson="""{"text":"um dois","words":[{"word":"um","start":0.8,"end":0.83},{"word":"dois","start":2.496,"end":2.528}]}"""};
+    using var http=new HttpClient(handler);
+    using var session=new RecordingSession(journal,new OpenRouter(http,()=>"TEST-ONLY",new()),"mock/stt",
+        detector:()=>new ScriptProbability(i=>i is >=100 and <=102 or >=300 and <=302 ? .20f : 0));
+    session.Push(new short[12*Vad.Rate]);await session.StopAsync();
+    var s=journal.Read(session.Id).Segments.Single();
+    Assert(Math.Abs(s.From-2.4)<.00001&&Math.Abs(s.To-10.496)<.00001,$"Window bounds {s.From}..{s.To}");
+    Assert(s.Words is {Length:2}&&Math.Abs(s.From+s.Words[0].Start-3.2)<.00001&&Math.Abs(s.From+s.Words[1].Start-9.6)<.00001,$"Offsets {s.Words?.First().Start}..{s.Words?.Last().Start}");
+    var wav=Convert.FromBase64String(handler.Bodies.Single().GetProperty("input_audio").GetProperty("data").GetString()!);
+    Assert(wav.Length==44+2*2*(2*12800+3*512),$"WAV bytes {wav.Length}");
+});
+RecordingTest("Loud samples and isolated predictions cannot start a recording upload",async journal=>{
+    var api=new MockApi();var counters=new SessionCounters();
+    using var session=new RecordingSession(journal,api,"mock/stt",counters:counters,
+        detector:()=>new ScriptProbability(i=>i is 100 or 300 ? .99f : .11f));
+    session.Push(Enumerable.Repeat((short)320,30*Vad.Rate).ToArray());
+    session.Push(new short[]{short.MaxValue});await session.StopAsync();
+    Assert(api.Calls.Count==0&&journal.Read(session.Id).Segments.Count==0);
+    Assert(counters.Snapshot() is {DetectedSpeechSeconds:0,SilentWindows:2});
+});
+RecordingTest("Voice confirmation spans a window boundary and counts the original samples once",async journal=>{
+    var api=new MockApi();var counters=new SessionCounters();
+    using var session=new RecordingSession(journal,api,"mock/stt",counters:counters,
+        detector:()=>new ScriptProbability(i=>i is >=936 and <=939 ? .9f : 0));
+    // 48 ms before the boundary (one full block and a half), followed by 64 ms.
+    session.Push(new short[30*Vad.Rate]);
+    Assert(session.Snapshot.Segments.Count==0&&counters.Snapshot().DetectedSpeechSeconds==0);
+    session.Push(new short[3*Vad.Rate]);await session.StopAsync();
+    Assert(api.Calls.Count==1&&journal.Read(session.Id).Segments.Single() is {From:29,To:30.864});
+    Assert(counters.Snapshot() is {SilentWindows:1,DetectedSpeechSeconds:.112});
+});
+RecordingTest("Recovery resets unconfirmed speech and padding cannot turn a short tail into voice",async journal=>{
+    var detector=new ScriptProbability(_=>.99f);var api=new MockApi();
+    using var session=new RecordingSession(journal,api,"mock/stt",detector:()=>detector);
+    session.Push(new short[2*Silero.Samples]);session.CaptureGap();
+    session.Push(new short[2*Silero.Samples]);session.Push(new short[]{320});await session.StopAsync();
+    var saved=journal.Read(session.Id);
+    Assert(detector.Resets==1&&api.Calls.Count==0&&saved.State==RecordingState.Interrupted);
+    Assert(saved.Segments.Single() is {From:.064,To:.064,Note.Length:>0});
+});
+RecordingTest("A failed recording filter stops locally without an unfiltered retry",async journal=>{
+    var api=new MockApi();var stops=0;
+    using var session=new RecordingSession(journal,api,"mock/stt",detector:()=>new ScriptProbability(_=>float.NaN));
+    session.StopRequested+=()=>stops++;
+    session.Push(new short[Vad.FrameSamples]);await session.StopAsync();
+    Assert(stops==1&&api.Calls.Count==0&&session.Snapshot.State==RecordingState.Interrupted&&session.Snapshot.Segments.Single().Note.Length>0);
+});
 RecordingTest("Continuous STT sends 30 s windows every 29 s and only the remaining tail on stop",async journal=>{
     var counters=new SessionCounters();var handler=new MockHttp();using var http=new HttpClient(handler);
     var settings=new Settings();var api=new OpenRouter(http,()=>"TEST-ONLY",settings,counters:counters);
@@ -405,7 +526,7 @@ sealed class MockApi:IStudyApi
 }
 sealed class MockHttp:HttpMessageHandler
 {
-    public List<string> Paths=new(),Queries=new();public List<bool> Auth=new();public List<JsonElement> Bodies=new();public HttpStatusCode? Error;public bool StallBody;public decimal? ReportedCost;public bool BlockFirst;public string? AnswerJson;public string JevJson=Fixtures.Jev;public int RetrySeconds=60;public string? ErrorOnlyPath;
+    public List<string> Paths=new(),Queries=new();public List<bool> Auth=new();public List<JsonElement> Bodies=new();public HttpStatusCode? Error;public bool StallBody;public decimal? ReportedCost;public bool BlockFirst;public string? AnswerJson,TranscriptJson;public string JevJson=Fixtures.Jev;public int RetrySeconds=60;public string? ErrorOnlyPath;
     public TaskCompletionSource Entered=new(TaskCreationOptions.RunContinuationsAsynchronously),Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)
     {
@@ -413,6 +534,7 @@ sealed class MockHttp:HttpMessageHandler
         if(request.Content!=null)Bodies.Add(JsonDocument.Parse(await request.Content.ReadAsStringAsync(cancellationToken)).RootElement.Clone());
         if(BlockFirst&&Paths.Count==1){Entered.TrySetResult();await Release.Task;}
         var json=path switch {"/api/v1/audio/transcriptions"=>"""{"text":"O que é mitose?"}""","/api/alpha/decisions"=>JevJson,"/api/v1/chat/completions"=>"""{"choices":[{"message":{"content":"A mitose divide uma célula em duas."}}]}""","/api/v1/key"=>"""{"data":{"is_free_tier":false}}""",_=>"""{"data":[]}"""};
+        if(path=="/api/v1/audio/transcriptions"&&TranscriptJson is not null)json=TranscriptJson;
         if(path=="/api/v1/chat/completions"&&AnswerJson is not null)json=AnswerJson;
         if(ReportedCost.HasValue)json=json[..^1]+",\"usage\":{\"cost\":"+ReportedCost.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)+"}}";
         var effectiveError=ErrorOnlyPath is null||ErrorOnlyPath==path?Error:null;

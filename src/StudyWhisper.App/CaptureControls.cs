@@ -33,13 +33,14 @@ internal sealed class CaptureControls : Grid
         modeButtons.Children.Add(transcription);
         Children.Add(modeButtons);
 
-        startStop = PanelIcons.Button("play", "Iniciar", controller.ToggleCapture);
-        startStop.Width = compact ? 28 : 94;
+        startStop = PanelIcons.Button("play", "Iniciar", controller.ToggleCapture, primary: !compact);
+        startStop.Width = compact ? 28 : 84;
         startStop.MinHeight = startStop.Height = height;
         startStop.Margin = new Thickness(0);
         startStop.Focusable = !compact;
         startStop.Background = ActionBackground;
         startStop.FontSize = 13;
+        if (!compact) startStop.Foreground = Brushes.White;
         SetColumn(startStop, 1);
         Children.Add(startStop);
         Refresh();
@@ -70,7 +71,8 @@ internal sealed class CaptureControls : Grid
         transcription.ToolTip = modeButtons.IsEnabled ? "Transcrição" : "Transcrição · Troca disponível após encerrar a captura.";
         var verb = controller.Capturing ? "Parar" : "Iniciar";
         var label = verb + (questionsSelected ? " modo Perguntas" : " transcrição");
-        PanelIcons.Set(startStop, controller.Capturing ? "square" : "play", label, compact ? null : verb);
+        if (!compact) startStop.Background = controller.Capturing ? PanelLayout.Recording : Ui.Accent;
+        PanelIcons.Set(startStop, controller.Capturing ? "square" : "play", label, compact ? null : verb, light: !compact);
         startStop.IsEnabled = controller.ModeReady;
     }
 
@@ -90,6 +92,9 @@ internal sealed class CaptureControls : Grid
         var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
         hover.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromRgb(237, 243, 246)), "Surface"));
         template.Triggers.Add(hover);
+        var focus = new Trigger { Property = IsKeyboardFocusedProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty, Ui.Ink, "Surface"));
+        template.Triggers.Add(focus);
         var selected = new Trigger { Property = RadioButton.IsCheckedProperty, Value = true };
         selected.Setters.Add(new Setter(Border.BackgroundProperty, ActionBackground, "Surface"));
         selected.Setters.Add(new Setter(Border.BorderBrushProperty, Ui.Accent, "Surface"));

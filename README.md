@@ -6,14 +6,18 @@ O StudyWhisper tem dois modos. **Perguntas** escuta perguntas de estudo e mostra
 
 A instalação é por usuário no Windows 10/11 x64 e inclui o runtime .NET. Consulte os [instaladores e hashes SHA-256 publicados no GitHub](https://github.com/rnahumaf/StudyWhisper/releases).
 
-O modo Perguntas usa o filtro de voz Silero e requer o [Microsoft Visual C++ v14 Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170).
+O filtro de voz Silero funciona no próprio computador. O modo Perguntas e o filtro opcional de Transcrição requerem o [Microsoft Visual C++ v14 Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170).
 
 1. Clique no círculo para abrir o painel. Em **Configurações**, cadastre sua chave individual do OpenRouter. Desde a versão 0.1.25, o modelo de transcrição padrão é o **Scribe v2 Medical**. O seletor mostra as taxas de erro publicadas para os modelos em destaque. Para usar **Perguntas**, escolha também os modelos de classificação e resposta.
 2. Escolha **Perguntas** ou **Transcrição** e clique em **Iniciar**. No indicador, os ícones de conversa e documento representam os dois modos. Ao iniciar pelo indicador, o app mantém o foco na janela em que você está trabalhando.
-3. Clique no círculo para ver as respostas da sessão ou acompanhar o texto da transcrição. Clique no círculo novamente ou no **X** para fechar o painel e manter a captura ativa. Com o painel aberto, as respostas chegam à aba **Perguntas**. Com ele fechado ou minimizado, aparecem no balão. Trocar de modo fecha o balão.
+3. Clique no círculo para ver as respostas da sessão ou acompanhar o texto da transcrição. Clique no círculo novamente ou no **X** para fechar o painel e manter a captura ativa. Com o painel aberto, as respostas chegam à aba **Respostas**. Com ele fechado ou minimizado, aparecem no balão. Trocar de modo fecha o balão.
 4. Clique em **Parar** para desligar o microfone. Em **Transcrição**, o app conclui os trechos que já recebeu e salva o texto. Quando a finalização termina, você pode selecionar outro modo e clicar em **Iniciar**.
 
-A partir da versão 0.1.27, **Transcrição** envia o primeiro bloco após 30 segundos de captura. Cada bloco seguinte inclui o último segundo do anterior e mais 29 segundos de áudio novo. O texto aparece assim que o serviço responde. Se você parar antes dos 30 segundos, o app envia o trecho curto uma única vez. Se a captura terminar exatamente no fim de um bloco, não haverá outro envio. Use **Parar** e aguarde a conclusão antes de sair do app para preservar o trecho final.
+Em **Transcrição**, o app reúne 30 segundos de áudio por bloco. Cada bloco seguinte inclui o último segundo do anterior e mais 29 segundos de áudio novo. O texto aparece assim que o serviço responde. Ao clicar em **Parar**, o app processa o trecho final uma única vez se houver áudio novo. Aguarde a conclusão antes de sair.
+
+A opção **Filtrar silêncio na transcrição** vem ativada por padrão. Na versão 0.1.29, o filtro só libera o envio de um bloco quando o Silero detecta fala nova. Isso reduz os envios durante pausas com barulho de ventilador ou digitação. O app preserva pausas curtas e mantém 800 ms de margem ao cortar pausas longas. O filtro pode confundir ruídos com fala ou deixar passar falas muito breves, baixas ou encobertas pelo ruído. Para enviar o áudio integral, desative o filtro em **Configurações** e salve antes de iniciar.
+
+Abra **Sobre** pelo ícone de informação para conferir a versão, as funcionalidades e o [guia de uso](docs/GUIA.md), disponível também sem conexão.
 
 Na primeira abertura após uma atualização de versões com reescrita, o app descarta os textos reescritos e os rascunhos locais. As transcrições originais continuam disponíveis na aba **Transcrições**.
 
@@ -35,7 +39,7 @@ A implementação limita a uma consulta Exa por resposta e três resultados. Lin
 
 Desde a versão local 0.1.12 não há teto interno de chamadas por minuto, sessão ou gasto. O app mantém contadores de tentativas e custos informados, sem bloquear por quantidade acumulada. Transcrição, JEV, resposta e pesquisa podem ser cobrados conforme o uso enquanto o monitoramento estiver ativo. Limites, saldo e HTTP 429 do provedor continuam valendo; a espera informada é respeitada, sem repetir automaticamente a solicitação. Validação da chave e catálogo público não entram na contagem de inferência.
 
-Em **Transcrição**, o serviço recebe todo o áudio captado, inclusive as pausas. Em **Configurações**, compare o tempo monitorado com o áudio enviado ao STT. Uma hora de captura contínua gera 125 envios e 62 minutos e 4 segundos de áudio, contando o trecho final. O valor cobrado depende do provedor.
+A aba **Uso** mostra o tempo monitorado, o áudio enviado, o silêncio retirado e os blocos sem envio. Os tempos de envio e de silêncio retirado incluem o segundo compartilhado entre blocos. Em **Transcrição** com o filtro desligado, uma hora contínua gera 125 envios e 62 minutos e 4 segundos de áudio, contando o trecho final. A economia com o filtro depende das pausas, do ruído e da cobrança do provedor.
 
 Em **Perguntas**, o limite padrão de cada segmento é 15 segundos. O app processa uma fala por vez e mantém até duas pendentes por 30 segundos. Se a fila encher, a fala mais recente substitui a pendente mais antiga. Nos dois modos, as chamadas expiram após 45 segundos. Cancelar uma chamada enviada não garante estorno.
 
@@ -57,7 +61,7 @@ Instale .NET SDK 8 ou 10 e Inno Setup 6. As dependências são restauradas pelo 
 .\scripts\Test.ps1 -Ui
 .\scripts\Build.ps1
 .\scripts\Verify-Package.ps1
-.\artifacts\publish-0.1.27\StudyWhisper.exe --demo
+.\artifacts\publish-0.1.29\StudyWhisper.exe --demo
 ```
 
 Os testes usam mocks HTTP, relógio controlado e áudio sintético. O modo `--demo` não abre microfone nem faz inferência remota. `Test.ps1 -Ui` renderiza WPF real e verifica foco, rolagem, Markdown e círculo. `Build.ps1` produz EXE autossuficiente, instalador e SHA-256 em `artifacts`, fora do Git. `Verify-Package.ps1` verifica o pacote sem depender de .NET instalado globalmente.

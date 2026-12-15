@@ -12,9 +12,15 @@ A abertura de um histórico antigo remove os campos de reescrita dos registros p
 
 ## Fluxo do modo Transcrição
 
-Desde a versão 0.1.27, o perfil padrão de `RecordingSession` usa blocos de 30 segundos (480.000 amostras a 16 kHz), com 1 segundo compartilhado entre blocos consecutivos e sem prévia inicial. Os três primeiros intervalos são 0–30 s, 29–59 s e 58–88 s. O buffer reutiliza apenas as 16.000 amostras da borda e zera o restante. A captura inclui silêncio e envia apenas ao STT, em série. A fila admite até 120 segundos de áudio pendente, contando as sobreposições.
+Desde a versão 0.1.27, o perfil padrão de `RecordingSession` usa blocos de 30 segundos (480.000 amostras a 16 kHz), com 1 segundo compartilhado entre blocos consecutivos e sem prévia inicial. Os três primeiros intervalos são 0–30 s, 29–59 s e 58–88 s. O buffer reutiliza apenas as 16.000 amostras da borda e zera o restante. O app envia o áudio apenas ao STT, em série. A fila admite até 120 segundos de áudio pendente após o filtro, contando as sobreposições.
 
-Ao parar ou perder a entrada, a sessão só enfileira o trecho final se recebeu amostras novas. Após uma interrupção, o próximo bloco começa sem áudio da entrada anterior. O contador de tempo monitorado soma as amostras novas. O de cortes conta os blocos enfileirados com áudio em comum, e o de STT soma a duração de cada tentativa HTTP. O histórico mantém o perfil original de cada sessão e as marcações de tempo que o serviço forneceu.
+Desde a versão 0.1.28, `FilterRecordingSilence` vem ativo. `RecordingSilenceFilter` analisa cada amostra nova uma vez com o Silero, em blocos de 512 amostras (32 ms). Desde a versão 0.1.29, o filtro confirma a fala quando a probabilidade se mantém em 0,20 ou mais por pelo menos 96 ms de áudio captado. Picos de volume e ruído contínuo, por si sós, não autorizam o envio.
+
+A confirmação inclui o início da fala na contagem e no áudio preservado. A sequência pode atravessar janelas, mas uma interrupção da entrada reinicia a detecção. Os zeros que completam o último bloco para o Silero ficam fora da contagem e do WAV. O filtro mantém pausas inferiores a 2 segundos e deixa 800 ms de cada lado ao recortar pausas maiores. O Silero pode confundir ruído com fala ou perder falas muito breves, baixas ou encobertas pelo ruído.
+
+Sem atividade nova, a janela não gera uma chamada. Os trechos preservados formam um único WAV por janela. `RecordingRange` mapeia os tempos de palavras para o áudio original antes da consolidação e da escrita no histórico. Uma falha do filtro interrompe a captura com aviso. O usuário pode desativar o filtro antes de iniciar para enviar as janelas integrais.
+
+Ao parar ou perder a entrada, a sessão só enfileira o trecho final se recebeu amostras novas. Após uma interrupção, o próximo bloco começa sem áudio da entrada anterior. O contador de tempo monitorado soma as amostras novas. O de cortes conta os blocos enfileirados com áudio em comum, e o de STT soma a duração de cada tentativa HTTP. Os contadores de silêncio retirado e de blocos sem envio medem o efeito do filtro sobre as janelas, incluindo as bordas. O histórico mantém o perfil original de cada sessão e as marcações de tempo na escala da captura.
 
 ## Fluxo do modo Perguntas
 
@@ -45,9 +51,15 @@ O JEV recebe critérios para responder apenas a perguntas claras de estudo, agua
 
 Círculo e popover são topmost e `WS_EX_NOACTIVATE`, com `ShowActivated=false` e `WM_MOUSEACTIVATE` retornando `MA_NOACTIVATE`. Configurações ganha foco apenas quando aberta por ação do usuário. O círculo ancora à área de trabalho da tela principal; acompanha mudanças dessa área. O app não implementa arraste, escolha de monitor ou garantias sobre fullscreen exclusivo.
 
-Configurações suporta 580 × 450 até 660 × 740 DIP e usa rolagem. O popover cabe na área disponível abaixo do círculo. Seu relógio não consome tempo em hover/captura de mouse; rolagem e clique reiniciam o tempo. Respostas novas preservam a posição de leitura se o mouse estiver no painel.
+O painel abre com 420 × 720 DIP e se ajusta à área de trabalho, com mínimo de 340 × 450 DIP quando há espaço e largura máxima de 840 DIP. Respostas, Falas, Transcrições e Uso compartilham a navegação. Configurações e Sobre abrem no mesmo painel. A primeira visita a Transcrições carrega o histórico em segundo plano e preserva as sessões mais recentes que já estão em memória. Sobre lê o [guia de uso](GUIA.md) incorporado ao executável.
 
-O instalador Inno Setup é por usuário, com runtime incluído. Inicialização opcional usa somente `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\StudyWhisper`; nenhum registro é alterado nos testes. A desinstalação remove essa entrada. O build usa manifest de DPI para WPF; o aviso de DPI do analisador WinForms é suprimido porque WinForms fornece apenas a bandeja.
+O popover cabe na área disponível abaixo do círculo. Seu relógio não consome tempo em hover/captura de mouse; rolagem e clique reiniciam o tempo. Respostas novas preservam a posição de leitura se o mouse estiver no painel.
+
+O instalador Inno Setup é por usuário, com runtime incluído. Inicialização opcional usa somente `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\StudyWhisper`; nenhum registro é alterado nos testes. A desinstalação remove essa entrada.
+
+Na atualização local com a sessão aberta, use `/KeepSession=1` junto com `/VERYSILENT /NOCLOSEAPPLICATIONS /NOFORCECLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /NORESTART`. O instalador alterna o executável entre a pasta do app e a subpasta `bin` e atualiza os atalhos e a inicialização já habilitada. O pacote da sessão em uso precisa continuar disponível no caminho original até a saída do processo. A operação de atualização deve remover apenas o executável anterior após essa saída, conferindo a identidade do processo e o hash do arquivo. Uma instalação comum mantém o caminho ativo.
+
+O build usa manifest de DPI para WPF; o aviso de DPI do analisador WinForms é suprimido porque WinForms fornece apenas a bandeja.
 
 
 ## Monitor vetorial 0.1.4

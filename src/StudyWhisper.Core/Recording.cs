@@ -183,15 +183,16 @@ public sealed class RecordingJournal
     }
 }
 
-/// <summary>Continuous overlapping PCM windows with an optional first preview. Serial STT only; no VAD/JEV or queue eviction.</summary>
+/// <summary>Overlapping PCM windows with optional local silence filtering. One serial STT consumer.</summary>
 public sealed class RecordingSession : IDisposable
 {
-    private sealed record Work(long Sequence,double From,double To,byte[] Wav,long Section);
+    private sealed record Work(long Sequence,double From,double To,byte[] Wav,long Section,RecordingRange[] Ranges);
     private readonly object sync=new();
     private readonly RecordingJournal journal;
     private readonly IStudyApi api;
     private readonly Queue<Work> queue=new();
     private readonly SessionCounters? counters;
+    private readonly RecordingSilenceFilter? filter;
     private readonly short[] buffer;
     private int buffered;
     private bool previewPending;
@@ -200,7 +201,7 @@ public sealed class RecordingSession : IDisposable
     private readonly DateTimeOffset started=DateTimeOffset.UtcNow;
     private readonly string model;
     private readonly RecordingProfile profile;
-    private long samples,sequence,section,lastQueuedEnd,lastAccepted,acceptedSection,queuedSamples;
+    private long samples,sequence,section,lastQueuedEnd,lastSentEnd,lastAccepted,acceptedSection,queuedSamples;
     private bool accepting=true,busy,disposed,hasGaps;
     private bool storageFailed,remoteFailed;
     private string notice="";
@@ -214,13 +215,15 @@ public sealed class RecordingSession : IDisposable
     public RecordingSnapshot Snapshot {get{lock(sync)return new(Id,started,model,state,segments.ToArray(),notice,profile);}}
     public bool Accepting {get{lock(sync)return accepting&&!disposed;}}
     public Task WhenIdle {get{lock(sync)return stopTask is null?drained.Task:Task.WhenAll(drained.Task,stopTask);}}
-    public RecordingSession(RecordingJournal journal,IStudyApi api,string model,RecordingProfile? profile=null,SessionCounters? counters=null)
+    public RecordingSession(RecordingJournal journal,IStudyApi api,string model,RecordingProfile? profile=null,SessionCounters? counters=null,Func<ISpeechProbability>? detector=null)
     {
         this.journal=journal;this.api=api;this.model=model;this.counters=counters;
         this.profile=profile??new();this.profile.Validate();
         buffer=new short[this.profile.WindowSeconds*Vad.Rate];
         previewPending=this.profile.PreviewSeconds>0;
-        Id=journal.Create(model,this.profile);
+        if(detector is not null)filter=new RecordingSilenceFilter(detector(),counters);
+        try{Id=journal.Create(model,this.profile);}
+        catch{filter?.Dispose();throw;}
     }
     public void Push(ReadOnlySpan<short> pcm)
     {
@@ -233,6 +236,11 @@ public sealed class RecordingSession : IDisposable
                 pcm[..count].CopyTo(buffer.AsSpan(buffered));
                 buffered+=count;samples+=count;pcm=pcm[count..];
                 counters?.Monitor(count);
+                if(filter is not null)
+                {
+                    try{filter.Push(buffer.AsSpan(buffered-count,count),samples-count);}
+                    catch(Exception ex) when(ex is not OutOfMemoryException){FilterFailure();return;}
+                }
                 if(buffered<limit)continue;
                 Enqueue();
                 if(previewPending)previewPending=false;
@@ -240,22 +248,37 @@ public sealed class RecordingSession : IDisposable
             }
         }
     }
+    private void FilterFailure()
+    {
+        accepting=false;state=RecordingState.Stopping;ClearBuffer();
+        notice="O filtro de silêncio falhou. A captura parou e o áudio pendente do filtro não foi enviado.";
+        Gap(++sequence,(double)lastQueuedEnd/Vad.Rate,(double)samples/Vad.Rate,notice);
+        Changed?.Invoke();StopRequested?.Invoke();
+    }
     private void Enqueue()
     {
         // Stop and recovery must never upload the retained overlap alone.
         if(buffered==0||samples==lastQueuedEnd)return;
         var start=samples-buffered;
-        var from=(double)start/Vad.Rate;var to=(double)samples/Vad.Rate;var id=++sequence;
+        RecordingRange[] ranges;
+        try{ranges=filter?.FinishWindow(start,samples,lastQueuedEnd)??[new(0,buffered)];}
+        catch(Exception ex) when(ex is not OutOfMemoryException){FilterFailure();return;}
+        var length=ranges.Sum(r=>r.Length);
+        if(length<buffered)counters?.Filtered(buffered-length,length==0);
+        if(length==0){lastQueuedEnd=samples;return;}
+        var first=start+ranges[0].Start;
+        var from=(double)first/Vad.Rate;var to=(double)(start+ranges[^1].End)/Vad.Rate;var id=++sequence;
         // Backpressure stops capture explicitly instead of evicting earlier segments.
-        if(queuedSamples+buffered>120*Vad.Rate)
+        if(queuedSamples+length>120*Vad.Rate)
         {
             Gap(id,from,to,"fila de transcrição cheia; gravação interrompida");ClearBuffer();accepting=false;state=RecordingState.Stopping;Changed?.Invoke();StopRequested?.Invoke();return;
         }
         if(!Persist(new("queued",DateTimeOffset.UtcNow,id,from,to))){segments.Add(new(id,from,to,"","armazenamento indisponível; bloco não enviado",false));ClearBuffer();Changed?.Invoke();StopRequested?.Invoke();return;}
-        segments.Add(new(id,from,to,"","",true));var wav=Wav.Encode(buffer.AsSpan(0,buffered));
-        queue.Enqueue(new(id,from,to,wav,section));queuedSamples+=buffered;
-        if(start<lastQueuedEnd)counters?.Boundary();
-        lastQueuedEnd=samples;
+        segments.Add(new(id,from,to,"","",true));
+        var wav=RecordingRange.Encode(buffer.AsSpan(0,buffered),ranges);
+        queue.Enqueue(new(id,from,to,wav,section,ranges));queuedSamples+=length;
+        if(first<lastSentEnd)counters?.Boundary();
+        lastSentEnd=start+ranges[^1].End;lastQueuedEnd=samples;
         if(!busy){busy=true;drained=new(TaskCreationOptions.RunContinuationsAsynchronously);_=Task.Run(DrainAsync);}
         Changed?.Invoke();
     }
@@ -266,6 +289,7 @@ public sealed class RecordingSession : IDisposable
         buffer.AsSpan(buffered-count,count).CopyTo(buffer);
         buffer.AsSpan(count,buffered-count).Clear();
         buffered=count;
+        filter?.RetainFrom(samples-buffered);
     }
     private void Revise(params RecordingRevision[] revisions)
     {
@@ -316,7 +340,7 @@ public sealed class RecordingSession : IDisposable
                 lock(sync)
                 {
                     if(disposed)continue;
-                    Accept(work,result);
+                    Accept(work,RecordingRange.RestoreTimes(result,work.Ranges));
                 }
             }
             catch(Exception ex) when(ex is not OutOfMemoryException)
@@ -346,7 +370,10 @@ public sealed class RecordingSession : IDisposable
         lock(sync)
         {
             if(!accepting||disposed)return;
-            Enqueue();ClearBuffer();section++;previewPending=profile.PreviewSeconds>0;
+            Enqueue();ClearBuffer();if(!accepting)return;
+            section++;previewPending=profile.PreviewSeconds>0;
+            try{filter?.Reset();}
+            catch(Exception ex) when(ex is not OutOfMemoryException){FilterFailure();return;}
             Gap(++sequence,(double)samples/Vad.Rate,(double)samples/Vad.Rate,"entrada de áudio interrompida; duração da lacuna desconhecida");Changed?.Invoke();
         }
     }
@@ -382,7 +409,7 @@ public sealed class RecordingSession : IDisposable
     {
         lock(sync)
         {
-            if(disposed)return;disposed=true;accepting=false;lifetime.Cancel();ClearBuffer();
+            if(disposed)return;disposed=true;accepting=false;lifetime.Cancel();ClearBuffer();filter?.Dispose();
             while(queue.TryDequeue(out var work))Array.Clear(work.Wav);
             if(state is RecordingState.Recording or RecordingState.Stopping)
             {
