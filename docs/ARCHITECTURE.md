@@ -49,6 +49,8 @@ O JEV recebe critérios para responder apenas a perguntas claras de estudo, agua
 
 ## Janelas e instalação
 
+Na versão 0.1.30, o indicador com controles mede 116 × 116 DIP em repouso e 116 × 158 DIP durante a captura. O anel exibe o espectro dos dois modos e o trabalho em curso. A faixa usa intervalos de amostras da captura original e distingue áudio pendente, descartado e enviado. Consulte o [contrato do indicador](VISUAL-MONITOR.md) para as regras de fila, sobreposição e acompanhamento.
+
 Círculo e popover são topmost e `WS_EX_NOACTIVATE`, com `ShowActivated=false` e `WM_MOUSEACTIVATE` retornando `MA_NOACTIVATE`. Configurações ganha foco apenas quando aberta por ação do usuário. O círculo ancora à área de trabalho da tela principal; acompanha mudanças dessa área. O app não implementa arraste, escolha de monitor ou garantias sobre fullscreen exclusivo.
 
 O painel abre com 420 × 720 DIP e se ajusta à área de trabalho, com mínimo de 340 × 450 DIP quando há espaço e largura máxima de 840 DIP. Respostas, Falas, Transcrições e Uso compartilham a navegação. Configurações e Sobre abrem no mesmo painel. A primeira visita a Transcrições carrega o histórico em segundo plano e preserva as sessões mais recentes que já estão em memória. Sobre lê o [guia de uso](GUIA.md) incorporado ao executável.

@@ -14,7 +14,7 @@ internal sealed class MonitorAnchor : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor,int type,out uint x,out uint y);
     private readonly Window window;
-    private readonly Func<double> size;
+    private readonly Func<Size> size;
     private HwndSource? source;
     private string? device;
     private bool queued,disposed;
@@ -23,16 +23,18 @@ internal sealed class MonitorAnchor : IDisposable
     private readonly Action<System.Drawing.Rectangle>? apply;
     internal int ApplyCount {get;private set;}
     internal string? Device=>device;
-    public MonitorAnchor(Window window,Func<Display[]>? topology=null,Action<System.Drawing.Rectangle>? apply=null,Func<double>? size=null)
+    public MonitorAnchor(Window window,Func<Display[]>? topology=null,Action<System.Drawing.Rectangle>? apply=null,Func<Size>? size=null)
     {
-        this.window=window;this.size=size??(()=>72);this.topology=topology;this.apply=apply;window.SourceInitialized+=Initialized;window.SizeChanged+=Resized;
+        this.window=window;this.size=size??(()=>new Size(72,72));this.topology=topology;this.apply=apply;window.SourceInitialized+=Initialized;window.SizeChanged+=Resized;
         SystemEvents.DisplaySettingsChanged+=Changed;SystemEvents.PowerModeChanged+=Power;
     }
-    internal static System.Drawing.Rectangle Bounds(System.Drawing.Rectangle work,uint dpi,double dipSize=72)
+    internal static System.Drawing.Rectangle Bounds(System.Drawing.Rectangle work,uint dpi,Size? dimensions=null)
     {
-        var size=Math.Min(Math.Min(work.Width,work.Height),Math.Max(1,(int)Math.Round(dipSize*dpi/96.0)));
+        var size=dimensions??new Size(72,72);
+        var width=Math.Clamp((int)Math.Round(size.Width*dpi/96.0),1,Math.Max(1,work.Width));
+        var height=Math.Clamp((int)Math.Round(size.Height*dpi/96.0),1,Math.Max(1,work.Height));
         var gap=(int)Math.Round(20*dpi/96.0);
-        return new(Math.Max(work.Left,work.Right-size-gap),Math.Min(work.Bottom-size,work.Top+gap),size,size);
+        return new(Math.Max(work.Left,work.Right-width-gap),Math.Min(work.Bottom-height,work.Top+gap),width,height);
     }
     internal static string Select(string? current,(string Device,bool Primary)[] screens)=>screens.FirstOrDefault(s=>s.Device==current).Device??screens.FirstOrDefault(s=>s.Primary).Device??screens[0].Device;
     private void Initialized(object? sender,EventArgs e){source=HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);source.AddHook(Hook);Request();}
@@ -68,7 +70,7 @@ internal sealed class MonitorAnchor : IDisposable
         var info=new Info{Size=Marshal.SizeOf<Info>(),Device=""};if(!GetMonitorInfo(monitor,ref info))return;
         if(GetDpiForMonitor(monitor,0,out var dpi,out _)!=0||dpi==0)dpi=96;
         var bounds=Bounds(System.Drawing.Rectangle.FromLTRB(info.Work.Left,info.Work.Top,info.Work.Right,info.Work.Bottom),dpi,size());
-        window.Width=window.Height=size();
+        window.Width=size().Width;window.Height=size().Height;
         SetWindowPos(source!.Handle,IntPtr.Zero,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x0014);ApplyCount++;
     }
     public void Dispose(){disposed=true;window.SourceInitialized-=Initialized;window.SizeChanged-=Resized;SystemEvents.DisplaySettingsChanged-=Changed;SystemEvents.PowerModeChanged-=Power;source?.RemoveHook(Hook);}

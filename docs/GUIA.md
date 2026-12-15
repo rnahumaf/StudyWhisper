@@ -7,6 +7,14 @@
 3. Selecione **Transcrição** ou **Perguntas** e clique em **Iniciar**. O app usa a entrada de áudio padrão do Windows.
 4. Clique no círculo para abrir ou ocultar o painel. Fechar o painel não desliga o microfone.
 
+## Indicador de áudio
+
+Nos dois modos, as barras do anel acompanham o som captado. A legenda e o símbolo central mostram a etapa atual. Os três pontos se movem enquanto o app processa o áudio ou o texto.
+
+Na faixa acima do anel, o verde indica que o app iniciou o envio para transcrição. Esse envio ainda pode falhar. As listras cinza indicam descarte sem envio. Os pontos em âmbar marcam o áudio pendente, inclusive na fila. Em Transcrição, o bloco pode ficar pendente por 30 segundos antes da decisão do filtro.
+
+Passe o ponteiro sobre a faixa para consultar um intervalo. A faixa mostra até 60 segundos por vez. Role ou arraste para rever os últimos 15 minutos da captura e clique em **Ao vivo** para voltar ao final. A gravação continua enquanto você consulta o histórico.
+
 ## Transcrição
 
 O app analisa o primeiro bloco após 30 segundos e os seguintes a cada 29 segundos. Um segundo de áudio em comum ajuda a preservar palavras na borda. A resposta depende também da conexão e do serviço.

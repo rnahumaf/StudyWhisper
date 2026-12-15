@@ -8,7 +8,10 @@ public sealed class Pipeline : IDisposable
     private readonly SessionCounters? counters;
     private readonly object sync = new();
     private readonly List<Turn> history = new();
-    private sealed record AudioWork(byte[] Wav,int Epoch,DateTimeOffset At,TaskCompletionSource<bool> Done,long Id,bool FilterVerified);
+    private sealed record AudioWork(byte[] Wav,int Epoch,DateTimeOffset At,TaskCompletionSource<bool> Done,long Id,bool FilterVerified,AudioTimeline.Batch? Batch)
+    {
+        public void Discard(){Batch?.Discard();Array.Clear(Wav);Done.TrySetResult(false);}
+    }
     private long nextItem;
     private readonly Queue<AudioWork> queue=new();
     private readonly Timer expiry;
@@ -46,7 +49,7 @@ public sealed class Pipeline : IDisposable
             if(newEnabled.HasValue) enabled=newEnabled.Value;
             generation++; lifetime.Cancel(); lifetime.Dispose(); lifetime=new(); pending="";
             if(currentAudio is not null)Array.Clear(currentAudio);
-            while(queue.Count>0){var work=queue.Dequeue();Array.Clear(work.Wav);work.Done.TrySetResult(false);counters?.CancelQueued();}counters?.Queue(0);
+            while(queue.Count>0){queue.Dequeue().Discard();counters?.CancelQueued();}counters?.Queue(0);
             if(clear) history.Clear();
             Flow?.Invoke(new(FlowKind.Cancelled,generation));
             if(enabled)Flow?.Invoke(new(FlowKind.Enabled,generation));
@@ -58,21 +61,21 @@ public sealed class Pipeline : IDisposable
     private void ExpireQueue()
     {
         var expired=false;
-        while(queue.Count>0&&now()-queue.Peek().At>=QueueLifetime){var work=queue.Dequeue();Array.Clear(work.Wav);work.Done.TrySetResult(false);counters?.ExpireQueued();expired=true;}
+        while(queue.Count>0&&now()-queue.Peek().At>=QueueLifetime){queue.Dequeue().Discard();counters?.ExpireQueued();expired=true;}
         counters?.Queue(queue.Count);
         if(expired&&enabled)Flow?.Invoke(new(FlowKind.Expired,generation,Queued:queue.Count));
         if(expired&&enabled)Changed?.Invoke(new(Phase.Discarded,"Fala pendente expirou após 30 s. Repita a pergunta."));
     }
-    public Task<bool> SubmitAsync(byte[] wav,bool filterVerified=false)
+    public Task<bool> SubmitAsync(byte[] wav,bool filterVerified=false,AudioTimeline.Batch? batch=null)
     {
         AudioWork work;
         lock(sync)
         {
-            if(disposed||!enabled||wav.Length<44||wav.Length>30*Vad.Rate*2+44){Array.Clear(wav);return Task.FromResult(false);}
-            ExpireQueue();work=new(wav,generation,now(),new(TaskCreationOptions.RunContinuationsAsynchronously),++nextItem,filterVerified);
+            if(disposed||!enabled||wav.Length<44||wav.Length>30*Vad.Rate*2+44){batch?.Discard();Array.Clear(wav);return Task.FromResult(false);}
+            ExpireQueue();work=new(wav,generation,now(),new(TaskCreationOptions.RunContinuationsAsynchronously),++nextItem,filterVerified,batch);
             if(busy)
             {
-                if(queue.Count==QueueCapacity){var old=queue.Dequeue();Array.Clear(old.Wav);old.Done.TrySetResult(false);counters?.OverflowQueued();Flow?.Invoke(new(FlowKind.Overflow,generation,work.Id,QueueCapacity));Changed?.Invoke(new(Phase.Discarded,"Fila cheia. Fala mais recente preservada; a pendente mais antiga foi descartada."));}
+                if(queue.Count==QueueCapacity){queue.Dequeue().Discard();counters?.OverflowQueued();Flow?.Invoke(new(FlowKind.Overflow,generation,work.Id,QueueCapacity));Changed?.Invoke(new(Phase.Discarded,"Fila cheia. Fala mais recente preservada; a pendente mais antiga foi descartada."));}
                 queue.Enqueue(work);counters?.Queue(queue.Count,true);Flow?.Invoke(new(FlowKind.Queued,generation,work.Id,queue.Count));return work.Done.Task;
             }
             busy=true;idle=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -95,13 +98,19 @@ public sealed class Pipeline : IDisposable
     private async Task<bool> ProcessAsync(AudioWork work)
     {
         var wav=work.Wav;var epoch=work.Epoch;CancellationToken token;
-        lock(sync){if(disposed||!enabled||epoch!=generation){Array.Clear(wav);return false;}token=lifetime.Token;currentAudio=wav;}
+        lock(sync){if(disposed||!enabled||epoch!=generation){work.Batch?.Discard();Array.Clear(wav);return false;}token=lifetime.Token;currentAudio=wav;}
+        string text;
         try
         {
-            api.EnsureCanStart();
-            Report(epoch,Phase.Transcribing,"Transcrevendo");
-            Signal(work,FlowKind.SttStarted);
-            var text=(await api.TranscribeAsync(wav,token)).Trim(); token.ThrowIfCancellationRequested();
+            try
+            {
+                api.EnsureCanStart();
+                Report(epoch,Phase.Transcribing,"Transcrevendo");
+                Signal(work,FlowKind.SttStarted);
+                text=(await api.TranscribeAsync(wav,token,work.Batch is null?null:work.Batch.Dispatch)).Trim();
+            }
+            finally{work.Batch?.Finish();}
+            token.ThrowIfCancellationRequested();
             Array.Clear(wav);
             if(text.Length==0) { Signal(work,FlowKind.EmptyTranscript);Report(epoch,Phase.Discarded,"Sem fala reconhecida"); return true; }
             Signal(work,FlowKind.TranscriptReady);

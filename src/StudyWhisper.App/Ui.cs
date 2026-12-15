@@ -99,11 +99,23 @@ public sealed class PopoverWindow : PassiveWindow
         };
         PreviewMouseWheel+=(_,_)=>{CancelPendingScroll();clock.Reset(seconds);};
         PreviewMouseDown+=(_,_)=>{CancelPendingScroll();clock.Reset(seconds);};
-        Closed+=(_,_)=>{outside?.Dispose();timer.Stop();CancelPendingScroll();};
+        Closed+=(_,_)=>{if(anchor!=null)anchor.SizeChanged-=Reposition;outside?.Dispose();timer.Stop();CancelPendingScroll();};
+    }
+    private void Reposition(object sender,SizeChangedEventArgs e)
+    {
+        if(!IsVisible||anchor is null)return;
+        var space=anchor.AvailablePanelSpace(160,80);
+        Left=space.Right-Width;Top=space.Top;
+        Height=Math.Min(Height,space.Height);
     }
     public void Open(OrbWindow orb,IReadOnlyList<Turn> history,int closeSeconds,bool newReply=false)
     {
-        anchor=orb;seconds=closeSeconds;clock.Reset(seconds);
+        if(anchor!=orb)
+        {
+            if(anchor!=null)anchor.SizeChanged-=Reposition;
+            anchor=orb;anchor.SizeChanged+=Reposition;
+        }
+        seconds=closeSeconds;clock.Reset(seconds);
         if(!newReply&&IsVisible&&renderedHistory.SequenceEqual(history))return;
         renderedHistory=history.ToArray();var latest=history.LastOrDefault();
         var showLatest=newReply||!IsVisible||!Equals(latestShown,latest);

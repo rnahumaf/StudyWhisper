@@ -186,7 +186,7 @@ public sealed class RecordingJournal
 /// <summary>Overlapping PCM windows with optional local silence filtering. One serial STT consumer.</summary>
 public sealed class RecordingSession : IDisposable
 {
-    private sealed record Work(long Sequence,double From,double To,byte[] Wav,long Section,RecordingRange[] Ranges);
+    private sealed record Work(long Sequence,double From,double To,byte[] Wav,long Section,RecordingRange[] Ranges,AudioTimeline.Batch Batch);
     private readonly object sync=new();
     private readonly RecordingJournal journal;
     private readonly IStudyApi api;
@@ -210,6 +210,7 @@ public sealed class RecordingSession : IDisposable
     private TaskCompletionSource<bool> drained=Completed();
     private static TaskCompletionSource<bool> Completed(){var t=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);t.SetResult(true);return t;}
     public string Id {get;}
+    public AudioTimeline Timeline {get;}=new();
     public event Action? Changed;
     public event Action? StopRequested;
     public RecordingSnapshot Snapshot {get{lock(sync)return new(Id,started,model,state,segments.ToArray(),notice,profile);}}
@@ -235,6 +236,7 @@ public sealed class RecordingSession : IDisposable
                 var count=Math.Min(pcm.Length,limit-buffered);
                 pcm[..count].CopyTo(buffer.AsSpan(buffered));
                 buffered+=count;samples+=count;pcm=pcm[count..];
+                Timeline.Advance(count,buffered);
                 counters?.Monitor(count);
                 if(filter is not null)
                 {
@@ -276,19 +278,20 @@ public sealed class RecordingSession : IDisposable
         if(!Persist(new("queued",DateTimeOffset.UtcNow,id,from,to))){segments.Add(new(id,from,to,"","armazenamento indisponível; bloco não enviado",false));ClearBuffer();Changed?.Invoke();StopRequested?.Invoke();return;}
         segments.Add(new(id,from,to,"","",true));
         var wav=RecordingRange.Encode(buffer.AsSpan(0,buffered),ranges);
-        queue.Enqueue(new(id,from,to,wav,section,ranges));queuedSamples+=length;
+        queue.Enqueue(new(id,from,to,wav,section,ranges,Timeline.Queue(start,ranges)));queuedSamples+=length;
         if(first<lastSentEnd)counters?.Boundary();
         lastSentEnd=start+ranges[^1].End;lastQueuedEnd=samples;
         if(!busy){busy=true;drained=new(TaskCreationOptions.RunContinuationsAsynchronously);_=Task.Run(DrainAsync);}
         Changed?.Invoke();
     }
-    private void ClearBuffer(){buffer.AsSpan(0,buffered).Clear();buffered=0;}
+    private void ClearBuffer(){buffer.AsSpan(0,buffered).Clear();buffered=0;Timeline.Advance(0,0);}
     private void RetainOverlap()
     {
         var count=Math.Min(buffered,profile.OverlapSeconds*Vad.Rate);
         buffer.AsSpan(buffered-count,count).CopyTo(buffer);
         buffer.AsSpan(count,buffered-count).Clear();
         buffered=count;
+        Timeline.Advance(0,buffered);
         filter?.RetainFrom(samples-buffered);
     }
     private void Revise(params RecordingRevision[] revisions)
@@ -336,7 +339,16 @@ public sealed class RecordingSession : IDisposable
             lock(sync){if(disposed||queue.Count==0){busy=false;drained.TrySetResult(true);return;}work=queue.Dequeue();queuedSamples-=(work.Wav.Length-44)/2;}
             try
             {
-                api.EnsureCanStart();var result=api is IRecordingApi timed?await timed.TranscribeRecordingAsync(work.Wav,lifetime.Token).ConfigureAwait(false):new RecordedTranscript(await api.TranscribeAsync(work.Wav,lifetime.Token).ConfigureAwait(false));
+                void Dispatched(){work.Batch.Dispatch();Changed?.Invoke();}
+                RecordedTranscript result;
+                try
+                {
+                    api.EnsureCanStart();
+                    result=api is IRecordingApi timed
+                        ?await timed.TranscribeRecordingAsync(work.Wav,lifetime.Token,Dispatched).ConfigureAwait(false)
+                        :new RecordedTranscript(await api.TranscribeAsync(work.Wav,lifetime.Token,Dispatched).ConfigureAwait(false));
+                }
+                finally{work.Batch.Finish();}
                 lock(sync)
                 {
                     if(disposed)continue;
@@ -410,7 +422,7 @@ public sealed class RecordingSession : IDisposable
         lock(sync)
         {
             if(disposed)return;disposed=true;accepting=false;lifetime.Cancel();ClearBuffer();filter?.Dispose();
-            while(queue.TryDequeue(out var work))Array.Clear(work.Wav);
+            while(queue.TryDequeue(out var work)){work.Batch.Discard();Array.Clear(work.Wav);}
             if(state is RecordingState.Recording or RecordingState.Stopping)
             {
                 state=RecordingState.Interrupted;

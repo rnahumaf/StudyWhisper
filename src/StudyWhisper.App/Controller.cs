@@ -38,7 +38,9 @@ public sealed class Controller : IDisposable
     private long visualSession,visualSequence;
     private readonly object visualDispatch=new();
     private int spectrumPosted;
-    private sealed record SpectrumFrame(Pipeline Source,int Epoch,AudioBands Bands);
+    private AudioTimeline? timeline;
+    private long gateBase;
+    private sealed record SpectrumFrame(AudioTimeline Source,AudioBands Bands);
     private SpectrumFrame? latestSpectrum;
     private DependencyWindow? dependencyWindow;
     public NativeReadiness DependencyStatus {get;private set;}=NativeReadiness.Ready;
@@ -240,6 +242,7 @@ public sealed class Controller : IDisposable
             current.Changed+=()=>Dispatch(()=>{if(!disposed&&ReferenceEquals(recording,current))RefreshRecording();});
             current.StopRequested+=()=>Dispatch(()=>{if(!disposed&&ReferenceEquals(recording,current))_=StopRecordingAsync();});
             lock(audioLock){recording=current;gate?.Reset();demoVad?.Reset();}
+            SetTimeline(current.Timeline);
             changingMode=false;RefreshRecording();
             if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage,current.Id);
             if(!Demo){healthTimer.Start();capture.Start();}
@@ -263,14 +266,14 @@ public sealed class Controller : IDisposable
     public async Task StopRecordingAsync()
     {
         var current=recording;if(current is null||stoppingRecording)return;
-        stoppingRecording=true;Orb.SetRecordingState("Finalizando transcrição…");UpdateControls();
+        stoppingRecording=true;Orb.SetRecordingState("Finalizando transcrição…",finalizing:true);UpdateControls();
         try
         {
             // Close the sole source first. No usual pipeline starts until STT and the final text commit finish.
             healthTimer.Stop();capture.Stop();await current.StopAsync();
             if(disposed||!ReferenceEquals(recording,current))return;
             lock(audioLock){completedRecordings[current.Id]=current.Snapshot;recording=null;current.Dispose();}
-            activeKey="";captureStatus=null;Orb.SetRecordingState("");dashboard?.RefreshData();
+            SetTimeline(null);activeKey="";captureStatus=null;Orb.SetRecordingState("");dashboard?.RefreshData();
             stoppingRecording=false;
             lastStatus=new(Phase.Paused,"Microfone desligado");Orb.SetStatus(lastStatus);RefreshCaptureHealth();UpdateTray();
         }
@@ -286,7 +289,7 @@ public sealed class Controller : IDisposable
         if(recording is null)return;var snapshot=recording.Snapshot;
         var label=stoppingRecording?"Finalizando transcrição…":RecordingSnapshot.StateLabel(snapshot.State);
         var waiting=captureStatus?.State is CaptureState.Recovering or CaptureState.Starting;
-        Orb.SetRecordingState(label+(waiting?" · aguardando entrada de áudio":""),!waiting&&!stoppingRecording&&snapshot.State==RecordingState.Recording);
+        Orb.SetRecordingState(label+(waiting?" · aguardando entrada de áudio":""),!waiting&&!stoppingRecording&&snapshot.State==RecordingState.Recording,stoppingRecording);
         if(tray is not null)tray.Text="StudyWhisper · "+label;
         UpdateControls();dashboard?.RefreshData();
     }
@@ -315,7 +318,7 @@ public sealed class Controller : IDisposable
         if(disposed||!ModeReady||RecordingActive||SelectedMode!=StudyMode.Questions)return;
         if(!interruptedRecordingIdle.IsCompleted){_=ResumeMonitoringWhenIdleAsync();return;}
         if(pipeline.Enabled){Pause();return;}
-        if(Demo){pipeline.Enable();UpdateTray();if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage);return;}
+        if(Demo){SetTimeline(new());pipeline.Enable();UpdateTray();if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage);return;}
         var native=NativeRuntime.Check();if(!native.Available){ShowDependencyProblem(native);return;}
         if(!DependencyStatus.Available){CheckDependencies();if(!DependencyStatus.Available)return;}
         if(!Store.HasKey||Settings.SttModel.Length==0||Settings.JevModel.Length==0||Settings.AnswerModel.Length==0){Orb.SetStatus(new(Phase.Error,"Cadastre sua chave e selecione os três modelos nas configurações"));ShowSettings();return;}
@@ -324,7 +327,7 @@ public sealed class Controller : IDisposable
             Settings.Validate();lock(audioLock)gate=new SpeechGate(NativeRuntime.Create(native),Counters,Settings.SpeechProbability,Settings.MaxAudioSeconds);
             gate.Flow+=Local;
             DependencyStatus=NativeReadiness.Ready;dependencyWindow?.Hide();
-            activeKey=Store.ReadKey();pipeline.Enable();
+            activeKey=Store.ReadKey();SetTimeline(new());pipeline.Enable();
             processingBlocked=false;consecutiveFaults=0;captureStatus=null;healthTimer.Start();capture.Start();UpdateTray();
             if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage);
         }
@@ -346,34 +349,77 @@ public sealed class Controller : IDisposable
             captureStatus?.State==CaptureState.Blocked?"Entrada de áudio indisponível":"Ouvindo perguntas";
         tray.Text="StudyWhisper · "+state;
     }
-    private void ResetCaptureState(){lock(audioLock){gate?.Reset();demoVad?.Reset();spectrum.Reset();Volatile.Write(ref latestSpectrum,null);}}
+    private void SetTimeline(AudioTimeline? value)
+    {
+        lock(audioLock)
+        {
+            timeline=value;gateBase=0;spectrum.Reset();Volatile.Write(ref latestSpectrum,null);
+        }
+        Orb.SetTimeline(value,recording is not null&&!Demo&&Settings.FilterRecordingSilence);
+    }
+    private void ResetCaptureState()
+    {
+        lock(audioLock)
+        {
+            gate?.Reset();demoVad?.Reset();spectrum.Reset();Volatile.Write(ref latestSpectrum,null);
+            if(recording is null&&timeline is not null)
+            {
+                timeline.Advance(0,0);
+                gateBase=timeline.Captured;
+            }
+        }
+    }
+    private void Measure(AudioTimeline source,short[] frame)
+    {
+        if(spectrum.Push(frame) is not { } bands)return;
+        Volatile.Write(ref latestSpectrum,new(source,bands));
+        if(Interlocked.CompareExchange(ref spectrumPosted,1,0)==0)dispatcher.BeginInvoke(()=>
+        {
+            Interlocked.Exchange(ref spectrumPosted,0);
+            var value=Volatile.Read(ref latestSpectrum);
+            if(!disposed&&value is not null&&ReferenceEquals(value.Source,timeline))Orb.Spectrum(value.Bands);
+        });
+    }
     private void OnFrame(short[] frame)
     {
         lock(audioLock)
         {
+            if(timeline is null)return;
             if(recording is not null)
             {
-                try{recording.Push(frame);Interlocked.Increment(ref processedFrames);}
+                try{recording.Push(frame);Measure(timeline,frame);Interlocked.Increment(ref processedFrames);}
                 catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){Dispatch(()=>_=StopRecordingAsync());}
                 return;
             }
-            if(!pipeline.Enabled||processingBlocked)return;
+            if(!pipeline.Enabled)return;
+            if(processingBlocked)
+            {
+                timeline.Advance(frame.Length,0);
+                Measure(timeline,frame);
+                return;
+            }
+            var before=timeline.Captured;
             byte[]? segment=null;
             try
             {
-            segment=Demo?demoVad!.Push(frame):gate!.Push(frame)?.Wav;
-            var bands=spectrum.Push(frame);
-            if(bands.HasValue)
-            {
-                Volatile.Write(ref latestSpectrum,new(pipeline,pipeline.Epoch,bands.Value));
-                if(Interlocked.CompareExchange(ref spectrumPosted,1,0)==0)dispatcher.BeginInvoke(()=>
-                {Interlocked.Exchange(ref spectrumPosted,0);var value=Volatile.Read(ref latestSpectrum);if(value is not null&&!disposed&&ReferenceEquals(value.Source,pipeline)&&value.Epoch==pipeline.Epoch&&pipeline.Enabled)Orb.Spectrum(value.Bands);});
-            }
-            if(segment is not null){if(Demo)Local(FlowKind.LocalApproved);var accepted=segment;segment=null;_=pipeline.SubmitAsync(accepted,!Demo);}
-            Interlocked.Increment(ref processedFrames);consecutiveFaults=0;
+                var speech=Demo?null:gate!.Push(frame);
+                segment=Demo?demoVad!.Push(frame):speech?.Wav;
+                AudioTimeline.Batch? batch=null;
+                if(segment is not null)
+                {
+                    // Silero offsets restart on input recovery. The timeline continues across devices.
+                    var end=before+frame.Length;
+                    batch=speech is not null?timeline.Queue(gateBase+speech.StartSample,gateBase+speech.EndSample)
+                        :timeline.Queue(end-(segment.Length-44)/2,end);
+                }
+                timeline.Advance(frame.Length,Demo?demoVad!.BufferedSamples:gate!.BufferedSamples);
+                Measure(timeline,frame);
+                if(segment is not null){if(Demo)Local(FlowKind.LocalApproved);var accepted=segment;segment=null;_=pipeline.SubmitAsync(accepted,!Demo,batch);}
+                Interlocked.Increment(ref processedFrames);consecutiveFaults=0;
             }
             catch(Exception ex) when(ex is not OutOfMemoryException)
             {
+                timeline.Advance(timeline.Captured==before?frame.Length:0,0);
                 Interlocked.Increment(ref processingFaults);
                 var location=new System.Diagnostics.StackTrace(ex,false).GetFrames()?.Select(f=>f.GetMethod()?.DeclaringType?.FullName+"."+f.GetMethod()?.Name).FirstOrDefault(n=>n.StartsWith("StudyWhisper.",StringComparison.Ordinal))??"local";
                 consecutiveFaults++;if(!Demo)Store.RecordCaptureFault("Processing",consecutiveFaults,"filtro-local",0,ex.GetType().Name+"@"+location);
@@ -390,19 +436,34 @@ public sealed class Controller : IDisposable
         modeVersion++;
         for(var index=0;index<sessionTranscripts.Count;index++)if(sessionTranscripts[index].Active)sessionTranscripts[index]=sessionTranscripts[index] with{State="Interrompida",Active=false};
         if(recording is not null){var interrupted=recording;lock(audioLock){recording=null;interrupted.Dispose();interruptedRecordingIdle=interrupted.WhenIdle;completedRecordings[interrupted.Id]=interrupted.Snapshot;}Orb.SetRecordingState("");dashboard?.RefreshData();}
-        healthTimer.Stop();pipeline.Pause();capture.Stop();captureStatus=null;processingBlocked=false;activeKey="";lock(audioLock){gate?.Dispose();gate=null;demoVad?.Reset();spectrum.Reset();Volatile.Write(ref latestSpectrum,null);}lastStatus=new(Phase.Paused,"Microfone desligado");Orb.SetStatus(lastStatus);RefreshCaptureHealth();UpdateTray();
+        healthTimer.Stop();pipeline.Pause();capture.Stop();captureStatus=null;processingBlocked=false;activeKey="";SetTimeline(null);lock(audioLock){gate?.Dispose();gate=null;demoVad?.Reset();}lastStatus=new(Phase.Paused,"Microfone desligado");Orb.SetStatus(lastStatus);RefreshCaptureHealth();UpdateTray();
     }
     public void Clear()
     {
-        pipeline.Clear();sessionTranscripts.Clear();dashboard?.RefreshData();lock(audioLock){gate?.Reset();demoVad?.Reset();spectrum.Reset();Volatile.Write(ref latestSpectrum,null);}Popover.Hide();
+        lock(audioLock)
+        {
+            pipeline.Clear();gate?.Reset();demoVad?.Reset();
+            if(pipeline.Enabled)SetTimeline(new());
+        }
+        sessionTranscripts.Clear();dashboard?.RefreshData();Popover.Hide();
     }
     public void ToggleHistory() {if(Popover.IsVisible)Popover.Hide();else Popover.Open(Orb,pipeline.History,Settings.CloseSeconds);}
+    internal void SimulateFrame(short[] frame)
+    {
+        if(!Demo)throw new InvalidOperationException();
+        OnFrame(frame);
+    }
     public async Task SimulateAsync(string transcript)
     {
         if(!Demo)throw new InvalidOperationException();
         if(!ModeReady||(!RecordingActive&&SelectedMode!=StudyMode.Questions))return;
         demoApi.Transcript=transcript;if(!Capturing)ToggleCapture();Local(FlowKind.Candidate);UpdateTray();
-        foreach(var frame in Wav.Synthetic()) {OnFrame(frame);Array.Clear(frame);await Task.Delay(20);}
+        var session=timeline;
+        foreach(var frame in Wav.Synthetic())
+        {
+            if(session!=timeline)break;
+            SimulateFrame(frame);Array.Clear(frame);await Task.Delay(20);
+        }
     }
     public void Dispose()
     {

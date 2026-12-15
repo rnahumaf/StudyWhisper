@@ -51,7 +51,7 @@ public record Status(Phase Phase, string Message);
 public interface IStudyApi
 {
     void EnsureCanStart() {}
-    Task<string> TranscribeAsync(byte[] wav, CancellationToken token);
+    Task<string> TranscribeAsync(byte[] wav, CancellationToken token,Action? dispatched=null);
     Task<Judgment> ClassifyAsync(string transcript, string context, CancellationToken token);
     Task<StudyAnswer> AnswerAsync(string transcript, IReadOnlyList<Turn> memory, CancellationToken token);
 }

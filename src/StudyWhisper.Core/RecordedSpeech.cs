@@ -7,7 +7,7 @@ public sealed record TranscriptWord(string Word,double Start,double End,double? 
 public sealed record RecordedTranscript(string Text,TranscriptWord[]? Words=null,double? Confidence=null);
 public interface IRecordingApi
 {
-    Task<RecordedTranscript> TranscribeRecordingAsync(byte[] wav,CancellationToken token);
+    Task<RecordedTranscript> TranscribeRecordingAsync(byte[] wav,CancellationToken token,Action? dispatched=null);
 }
 public sealed record RecordingProfile(int WindowSeconds=30,int OverlapSeconds=1,int PreviewSeconds=0)
 {

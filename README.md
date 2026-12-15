@@ -23,7 +23,11 @@ Na primeira abertura após uma atualização de versões com reescrita, o app de
 
 ## Escuta e respostas
 
-O painel flutuante de 116 × 116 DIP fica no canto superior direito, acima das janelas. O círculo de 72 × 72 DIP mostra o estado da captura. Suas cenas internas mostram filtro local, transcrição, JEV e geração; o espectro usa níveis reais de áudio. As cores representam energia sonora. A opção **Reduzir movimento** também respeita a preferência do Windows.
+O indicador fica no canto superior direito. Durante a captura, as barras do anel reagem aos graves, médios e agudos. O símbolo no centro e a legenda mostram a etapa atual. Os pontos se movem durante o processamento. A opção **Reduzir movimento** e a preferência do Windows desativam a animação, mantendo os níveis medidos.
+
+A faixa acima do anel mostra até 60 segundos de áudio nos dois modos. **Verde contínuo** indica que o app iniciou o envio para transcrição. **Cinza listrado** marca o áudio descartado sem envio. **Âmbar pontilhado** indica áudio ainda no filtro, no bloco em formação ou na fila. Uma tentativa de envio pode falhar. Se o classificador ignorar uma fala já transcrita, ela continua verde.
+
+Passe o ponteiro sobre a faixa para consultar horários. Role ou arraste para rever até 15 minutos da captura em andamento. Clique em **Ao vivo** para voltar ao trecho mais recente. A faixa guarda apenas intervalos e estados na memória até o encerramento da captura.
 
 Silero VAD filtra silêncio e parte dos ruídos localmente. Trechos aprovados seguem para STT pelo OpenRouter; **somente o texto transcrito** chega ao classificador JEV. Perguntas claras de estudo geram resposta; comentários e interjeições são ignorados. Fala incompleta aguarda continuação por até 12 segundos. O filtro não identifica perguntas, TV ou falantes, e a precisão dos modelos reais em português depende da rota escolhida.
 
@@ -61,7 +65,7 @@ Instale .NET SDK 8 ou 10 e Inno Setup 6. As dependências são restauradas pelo 
 .\scripts\Test.ps1 -Ui
 .\scripts\Build.ps1
 .\scripts\Verify-Package.ps1
-.\artifacts\publish-0.1.29\StudyWhisper.exe --demo
+.\artifacts\publish-0.1.30\StudyWhisper.exe --demo
 ```
 
 Os testes usam mocks HTTP, relógio controlado e áudio sintético. O modo `--demo` não abre microfone nem faz inferência remota. `Test.ps1 -Ui` renderiza WPF real e verifica foco, rolagem, Markdown e círculo. `Build.ps1` produz EXE autossuficiente, instalador e SHA-256 em `artifacts`, fora do Git. `Verify-Package.ps1` verifica o pacote sem depender de .NET instalado globalmente.

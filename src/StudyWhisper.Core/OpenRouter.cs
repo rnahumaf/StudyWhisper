@@ -45,13 +45,13 @@ public sealed class OpenRouter : IStudyApi,IRecordingApi
     { this.http=http; this.key=key; this.settings=settings;this.counters=counters; Tracker=tracker??new();this.requestTimeout=requestTimeout??TimeSpan.FromSeconds(45);if(this.requestTimeout<=TimeSpan.Zero||this.requestTimeout>TimeSpan.FromSeconds(45))throw new ArgumentOutOfRangeException(nameof(requestTimeout)); }
     public void EnsureCanStart()=>Tracker.EnsureAvailable();
     private Dictionary<string,object> Policy()=>settings.RequireZdr?new() { ["zdr"]=true,["data_collection"]="deny" }:new();
-    private async Task<JsonDocument> Request(string path,object? body,bool authenticated,bool inference,CancellationToken token,string? explicitKey=null,double audioSeconds=0)
+    private async Task<JsonDocument> Request(string path,object? body,bool authenticated,bool inference,CancellationToken token,string? explicitKey=null,double audioSeconds=0,Action? dispatched=null)
     {
         if(inference)await Tracker.InferenceSlot.WaitAsync(token).ConfigureAwait(false);
-        try{return await RequestCore(path,body,authenticated,inference,token,explicitKey,audioSeconds).ConfigureAwait(false);}
+        try{return await RequestCore(path,body,authenticated,inference,token,explicitKey,audioSeconds,dispatched).ConfigureAwait(false);}
         finally{if(inference)Tracker.InferenceSlot.Release();}
     }
-    private async Task<JsonDocument> RequestCore(string path,object? body,bool authenticated,bool inference,CancellationToken token,string? explicitKey=null,double audioSeconds=0)
+    private async Task<JsonDocument> RequestCore(string path,object? body,bool authenticated,bool inference,CancellationToken token,string? explicitKey,double audioSeconds,Action? dispatched)
     {
         token.ThrowIfCancellationRequested(); if(inference) Tracker.Take();
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(requestTimeout);
@@ -64,7 +64,13 @@ public sealed class OpenRouter : IStudyApi,IRecordingApi
         }
         if(body is not null) request.Content=JsonContent.Create(body);
         HttpResponseMessage response;
-        try { if(inference)counters?.Call(path,audioSeconds);response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token); }
+        try
+        {
+            if(inference)counters?.Call(path,audioSeconds);
+            var sending=http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+            if(!sending.IsCanceled)dispatched?.Invoke();
+            response=await sending;
+        }
         catch(OperationCanceledException) when(!token.IsCancellationRequested) { throw new ApiException($"OpenRouter excedeu o prazo de {requestTimeout.TotalSeconds:0} segundos. Nenhuma repetição automática foi feita."); }
         try
         {
@@ -124,20 +130,20 @@ public sealed class OpenRouter : IStudyApi,IRecordingApi
         using var stream=typeof(OpenRouter).Assembly.GetManifestResourceStream("StudyWhisper.Core.catalog.json")!;
         return JsonSerializer.Deserialize<Model[]>(stream)!;
     }
-    public async Task<string> TranscribeAsync(byte[] wav,CancellationToken token)
+    public async Task<string> TranscribeAsync(byte[] wav,CancellationToken token,Action? dispatched=null)
     {
         if(wav.Length>Vad.Rate*2*30+44 || wav.Length<44) throw new InvalidDataException("Áudio fora dos limites do buffer.");
-        using var result=await Request("api/v1/audio/transcriptions",new { model=settings.SttModel,input_audio=new { data=Convert.ToBase64String(wav),format="wav" },response_format="json",language="pt",provider=Policy() },true,true,token,audioSeconds:(wav.Length-44)/(double)(Vad.Rate*2));
+        using var result=await Request("api/v1/audio/transcriptions",new { model=settings.SttModel,input_audio=new { data=Convert.ToBase64String(wav),format="wav" },response_format="json",language="pt",provider=Policy() },true,true,token,audioSeconds:(wav.Length-44)/(double)(Vad.Rate*2),dispatched:dispatched);
         if(!result.RootElement.TryGetProperty("text",out var t)||t.ValueKind!=JsonValueKind.String) throw new ApiException("STT retornou formato inesperado.");
         return t.GetString()!;
     }
-    public async Task<RecordedTranscript> TranscribeRecordingAsync(byte[] wav,CancellationToken token)
+    public async Task<RecordedTranscript> TranscribeRecordingAsync(byte[] wav,CancellationToken token,Action? dispatched=null)
     {
         if(wav.Length>Vad.Rate*2*30+44||wav.Length<44)throw new InvalidDataException("Áudio fora dos limites do buffer.");
         var timed=settings.SttModel is "openai/whisper-large-v3-turbo" or "openai/whisper-large-v3" or "openai/whisper-1";
         var body=new Dictionary<string,object>{["model"]=settings.SttModel,["input_audio"]=new{data=Convert.ToBase64String(wav),format="wav"},["response_format"]=timed?"verbose_json":"json",["language"]="pt",["temperature"]=0,["provider"]=Policy()};
         if(timed)body["timestamp_granularities"]=new[]{"word","segment"};
-        using var result=await Request("api/v1/audio/transcriptions",body,true,true,token,audioSeconds:(wav.Length-44)/(double)(Vad.Rate*2));
+        using var result=await Request("api/v1/audio/transcriptions",body,true,true,token,audioSeconds:(wav.Length-44)/(double)(Vad.Rate*2),dispatched:dispatched);
         return ParseRecordingTranscript(result.RootElement,(wav.Length-44)/(double)(Vad.Rate*2));
     }
     public static RecordedTranscript ParseRecordingTranscript(JsonElement root,double seconds)
@@ -222,7 +228,7 @@ public sealed class OpenRouter : IStudyApi,IRecordingApi
 public sealed class DemoApi : IStudyApi
 {
     public string Transcript { get; set; }="Qual é a diferença entre mitose e meiose?";
-    public async Task<string> TranscribeAsync(byte[] wav,CancellationToken token) { await Task.Delay(350,token); return Transcript; }
+    public async Task<string> TranscribeAsync(byte[] wav,CancellationToken token,Action? dispatched=null) { dispatched?.Invoke();await Task.Delay(350,token); return Transcript; }
     public async Task<Judgment> ClassifyAsync(string transcript,string context,CancellationToken token)
     { await Task.Delay(300,token); return transcript.Contains('?')?new(Decision.Respond,.9,.95):transcript.EndsWith("entre")?new(Decision.Wait,.9,.05):new(Decision.Ignore,.95,.02); }
     public async Task<StudyAnswer> AnswerAsync(string transcript,IReadOnlyList<Turn> memory,CancellationToken token)

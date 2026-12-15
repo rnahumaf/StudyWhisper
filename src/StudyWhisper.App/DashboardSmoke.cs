@@ -110,6 +110,7 @@ internal static class DashboardSmoke
         var pages=Named<TabControl>(live,"Navegação do painel");
         check("Changing capture mode opens the corresponding page",c.SelectedMode==StudyMode.Transcription&&pages.SelectedIndex==2);
         Click(Named<Button>(live,"Iniciar transcrição"));await Idle();
+        check("Recording indicator and dashboard do not overlap",live.Top>=c.Orb.Top+c.Orb.ActualHeight-1||live.Left+live.ActualWidth<=c.Orb.Left+1);
         check("Start locks mode without disabling stop",c.RecordingActive&&!Named<RadioButton>(live,"Perguntas").IsEnabled&&Named<Button>(live,"Parar transcrição").IsEnabled);
         UiSmoke.Capture(live,Path.Combine(dir,"dashboard-recording.png"));
         Click(Named<Button>(live,"Configurações"));await Idle();

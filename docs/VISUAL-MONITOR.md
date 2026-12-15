@@ -1,4 +1,28 @@
-# Indicador circular — 0.1.5
+# Indicador de áudio — 0.1.30
+
+O indicador passivo mantém a largura de 116 DIP e a posição no canto superior direito. A altura passa de 116 para 158 DIP durante a captura e a finalização da transcrição. O painel e o balão usam a área disponível abaixo do indicador ou ao lado dele. A faixa, o anel e os controles compartilham uma janela sem ativação do foco.
+
+## Anel
+
+Nos dois modos, o controlador entrega ao indicador o espectro local a até 10 Hz, com uma única atualização pendente no dispatcher. A FFT usa 1.024 amostras e uma janela de Hann. As 36 barras repetem grupos de graves em ciano, médios em azul e agudos em violeta. O comprimento e a opacidade refletem os níveis medidos. O símbolo e a legenda representam a etapa atual, inclusive enquanto chega áudio novo. Os três pontos indicam atividade, sem estimar progresso. Reduzir movimento no app ou no Windows interrompe a animação decorativa de até 15 Hz e mantém os valores medidos.
+
+## Faixa
+
+Cada captura tem uma `AudioTimeline` em RAM. Ela acompanha a posição das amostras a 16 kHz e conserva até 15 minutos de intervalos, sem copiar PCM, WAV ou texto. O tempo avança conforme o áudio recebido. Uma falha de entrada não acrescenta silêncio artificial. O reinício do detector em Perguntas atualiza a origem dos próximos segmentos e preserva os envios anteriores.
+
+| Padrão | Critério |
+| --- | --- |
+| Verde contínuo | O cliente HTTP iniciou a tentativa de STT. Uma falha posterior ou uma decisão de ignorar o texto mantém essa marcação. |
+| Âmbar pontilhado | O intervalo ainda pode ser aproveitado pelo filtro ou por uma próxima janela, ou está na fila. |
+| Cinza listrado | O áudio saiu dos buffers e da fila sem envio. Inclui descarte local, expiração, fila cheia e bloqueio antes da chamada. |
+
+Em Perguntas, os limites vêm de `SpeechSegment` e das amostras ainda retidas pelo detector. Em Transcrição, cada `RecordingRange` identifica uma parte do WAV na escala original. Uma pausa removida entre duas falas fica visível mesmo que ambas sigam na mesma chamada. Sobreposições aparecem uma só vez. O envio tem precedência sobre a pendência, que tem precedência sobre o descarte. A aba Uso continua contabilizando todas as tentativas, inclusive amostras reenviadas nas bordas.
+
+A faixa exibe até 60 segundos. A roda e o arraste fixam a posição na captura, dentro do limite de retenção. **Ao vivo** retoma o acompanhamento. A dica mostra o intervalo visível sob o ponteiro. Encerrar a captura remove a faixa. Nenhum dado dela vai para o histórico em disco.
+
+## Referência histórica da versão 0.1.5
+
+A descrição abaixo registra o comportamento anterior à faixa e ao anel.
 
 O único indicador de processamento é um círculo fixo em uma janela transparente de **72 × 72 DIP**, no canto superior direito. Filtro, transcrição, JEV e geração aparecem como cenas alternadas dentro desse círculo, como uma lupa do processamento. Tamanho e posição não mudam entre etapas. O popover de resposta/histórico permanece separado, abaixo do círculo.
 

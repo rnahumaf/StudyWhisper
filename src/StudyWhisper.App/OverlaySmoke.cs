@@ -11,6 +11,8 @@ internal static class OverlaySmoke
         {
             var r=MonitorAnchor.Bounds(work,dpi);
             check($"Physical work area {work.X},{work.Y} DPI {dpi}",r.Width==r.Height&&r.Width==(int)Math.Round(72*dpi/96.0)&&work.Contains(r)&&r.Right==work.Right-(int)Math.Round(20*dpi/96.0));
+            var activePanel=MonitorAnchor.Bounds(work,dpi,new Size(116,158));
+            check($"Recording anchor {work.X},{work.Y} DPI {dpi}",activePanel.Width==(int)Math.Round(116*dpi/96.0)&&activePanel.Height==(int)Math.Round(158*dpi/96.0)&&activePanel.Right==r.Right&&activePanel.Top==r.Top&&work.Contains(activePanel));
         }
         check("Primary switch preserves existing monitor",MonitorAnchor.Select("HDMI",new[]{("Laptop",true),("HDMI",false)})=="HDMI");
         check("HDMI removal falls back to primary",MonitorAnchor.Select("HDMI",new[]{("Laptop",true)})=="Laptop");
@@ -71,8 +73,38 @@ internal static class OverlaySmoke
             check("Pause cancels pending resume recovery without reopening a loop",sources.Count==1&&active==0&&!capture.DesiredRunning);
         }
         c.Orb.Show();await Idle();
+        var foreground=PassiveWindow.GetForegroundWindow();
+        var left=c.Orb.Left;var top=c.Orb.Top;
+        c.ToggleHistory();await Idle();
         c.ToggleCapture();await Idle();check("Demo monitoring enables",c.MonitoringEnabled);
+        check("An open popover follows the expanded indicator without overlapping controls",
+            c.Popover.IsVisible&&(c.Popover.Top>=c.Orb.Top+c.Orb.ActualHeight-1||c.Popover.Left+c.Popover.ActualWidth<=c.Orb.Left+1));
+        c.Popover.Hide();
+        void Feed(int voice,int quiet)
+        {
+            foreach(var frame in Wav.Synthetic(voice,quiet)){c.SimulateFrame(frame);Array.Clear(frame);}
+        }
+        var strip=c.Orb.Strip;
+        check("Ring adds the strip above the controls at the same top-right anchor",strip.IsVisible&&
+            c.Orb.ActualWidth==116&&c.Orb.ActualHeight==158&&c.Orb.Top==top&&c.Orb.Left==left&&strip.ActualWidth==100);
+        Feed(0,2700);Feed(450,500);Feed(200,0);await Idle();
+        check("Questions renders measured input during STT and the three real destinations",c.Orb.Bands.Intensity>0&&
+            strip.View!.Spans.Select(s=>s.Destination).Distinct().Count()==3&&c.Orb.Caption=="Transcrevendo");
+        foreach(var dpi in new[]{96,120,144,192})
+        {
+            var bitmap=UiSmoke.Capture(c.Orb,Path.Combine(dir,$"ring-questions-{dpi}.png"),dpi);
+            check("Ring and strip render at "+dpi,bitmap.PixelWidth==116*dpi/96&&bitmap.PixelHeight==(int)Math.Ceiling(158*dpi/96.0));
+        }
+        strip.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice,Environment.TickCount,-120){RoutedEvent=Mouse.PreviewMouseWheelEvent});
+        var pinned=strip.View!.End;
+        Feed(50,0);await Idle();
+        check("Reviewing older intervals pins capture time while samples keep arriving",!strip.Following&&strip.View.End==pinned&&strip.View.Captured>pinned);
+        UiSmoke.Capture(c.Orb,Path.Combine(dir,"ring-review.png"),192);
+        ((Grid)strip.Children[0]).Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        check("Back to live restores following without changing focus",strip.Following&&strip.View.End==strip.View.Captured&&
+            c.Orb.NoActivateVerified&&PassiveWindow.GetForegroundWindow()==foreground);
         c.Pause();await Idle();check("Pause stops monitoring and preserves history",!c.MonitoringEnabled&&c.History.Count==0);
+        check("Pause clears the strip and restores the original controls",!strip.IsVisible&&strip.View==null&&c.Orb.ActualHeight==116);
         for(var n=0;n<50;n++)
         {
             click.Begin(new(36,36));if(click.End(new(36,36),true))c.ToggleCapture();
@@ -82,6 +114,19 @@ internal static class OverlaySmoke
         c.SelectMode(StudyMode.Transcription);await c.StartRecordingAsync();var wasRecording=c.RecordingActive;
         c.SelectMode(StudyMode.Questions);
         check("Mode selection leaves active recording intact",wasRecording&&c.RecordingActive&&!c.MonitoringEnabled);
+        Feed(500,0);await Idle();
+        check("Recording measures sound before sending its first block",c.Orb.Bands.Intensity>0&&strip.IsVisible&&
+            strip.View!.Spans is [{Destination:AudioDestination.Pending}]&&c.Orb.Caption=="Escutando");
+        Feed(1200,0);
+        for(var attempt=0;attempt<40&&c.Orb.Caption!="Transcrevendo";attempt++)await Task.Delay(5);
+        await Idle();
+        check("Recording STT remains visible alongside new captured audio",c.Orb.Caption=="Transcrevendo"&&
+            strip.View!.Spans is [{Destination:AudioDestination.Sent,End:30*Vad.Rate},{Destination:AudioDestination.Pending,End:34*Vad.Rate}]);
+        c.Orb.Configure(true);await Idle();
+        UiSmoke.Capture(c.Orb,Path.Combine(dir,"ring-transcription.png"),192);
+        check("Reduced motion preserves real recording levels and focus",c.Orb.Bands.Intensity>0&&!c.Orb.AnimationRunning&&
+            c.Orb.NoActivateVerified&&PassiveWindow.GetForegroundWindow()==foreground);
+        c.Orb.Configure(false);
         await c.StopRecordingAsync();
         check("Recording stops through its existing dedicated action",!c.RecordingActive&&!c.MonitoringEnabled);
         c.SelectMode(StudyMode.Questions);

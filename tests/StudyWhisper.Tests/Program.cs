@@ -209,6 +209,9 @@ RecordingTest("Confirmed quiet speech keeps the onset, word times and exact WAV 
     Assert(s.Words is {Length:2}&&Math.Abs(s.From+s.Words[0].Start-3.2)<.00001&&Math.Abs(s.From+s.Words[1].Start-9.6)<.00001,$"Offsets {s.Words?.First().Start}..{s.Words?.Last().Start}");
     var wav=Convert.FromBase64String(handler.Bodies.Single().GetProperty("input_audio").GetProperty("data").GetString()!);
     Assert(wav.Length==44+2*2*(2*12800+3*512),$"WAV bytes {wav.Length}");
+    var sent=session.Timeline.Read().Spans.Where(r=>r.Destination==AudioDestination.Sent).ToArray();
+    Assert(sent is [{Start:38400,End:65536},{Start:140800,End:167936}]);
+    Assert(sent.Sum(r=>r.End-r.Start)==(wav.Length-44)/2);
 });
 RecordingTest("Loud samples and isolated predictions cannot start a recording upload",async journal=>{
     var api=new MockApi();var counters=new SessionCounters();
@@ -226,9 +229,11 @@ RecordingTest("Voice confirmation spans a window boundary and counts the origina
     // 48 ms before the boundary (one full block and a half), followed by 64 ms.
     session.Push(new short[30*Vad.Rate]);
     Assert(session.Snapshot.Segments.Count==0&&counters.Snapshot().DetectedSpeechSeconds==0);
+    Assert(session.Timeline.Read().Spans is [{Destination:AudioDestination.Discarded,End:29*Vad.Rate},{Destination:AudioDestination.Pending}]);
     session.Push(new short[3*Vad.Rate]);await session.StopAsync();
     Assert(api.Calls.Count==1&&journal.Read(session.Id).Segments.Single() is {From:29,To:30.864});
     Assert(counters.Snapshot() is {SilentWindows:1,DetectedSpeechSeconds:.112});
+    Assert(session.Timeline.Read().Spans is [{Destination:AudioDestination.Discarded},{Destination:AudioDestination.Sent,Start:29*Vad.Rate,End:493824},{Destination:AudioDestination.Discarded}]);
 });
 RecordingTest("Recovery resets unconfirmed speech and padding cannot turn a short tail into voice",async journal=>{
     var detector=new ScriptProbability(_=>.99f);var api=new MockApi();
@@ -341,9 +346,25 @@ Async("Two consecutive questions wait in order without lost second question",asy
 });
 Async("Queue overflow preserves latest WAV and wipes oldest pending WAV",async()=>{
     var c=new SessionCounters();var mock=new MockApi{BlockedStage="stt"};using var p=new Pipeline(mock,new(),counters:c);p.Enable();byte[] Mark(int n){var a=Audio();a[44]=(byte)n;return a;}
-    var first=p.SubmitAsync(Mark(1));await mock.Entered.Task;var old=Mark(2);var second=p.SubmitAsync(old);var third=p.SubmitAsync(Mark(3));var latest=p.SubmitAsync(Mark(4));
+    var timeline=new AudioTimeline();timeline.Advance(4*Vad.Rate,0);
+    Task<bool> Submit(byte[] wav,int index)=>p.SubmitAsync(wav,true,timeline.Queue(index*Vad.Rate,(index+1)*Vad.Rate));
+    var first=Submit(Mark(1),0);await mock.Entered.Task;var old=Mark(2);var second=Submit(old,1);var third=Submit(Mark(3),2);var latest=Submit(Mark(4),3);
+    Assert(timeline.Transcribing&&timeline.Waiting==2&&timeline.Read().Spans is [
+        {Destination:AudioDestination.Sent,End:Vad.Rate},{Destination:AudioDestination.Discarded,End:2*Vad.Rate},{Destination:AudioDestination.Pending}]);
     Assert(!await second&&old.All(x=>x==0)&&p.QueueDepth==2);mock.Release.SetResult();await Task.WhenAll(first,third,latest);
     Assert(mock.AudioMarks.SequenceEqual(new[]{1,3,4})&&c.Snapshot().QueueOverflow==1&&c.Snapshot().LocalRejected==0);
+    Assert(!timeline.Transcribing&&timeline.Waiting==0&&timeline.Read().Spans[^1]==new AudioSpan(2*Vad.Rate,4*Vad.Rate,AudioDestination.Sent));
+});
+Async("STT dispatch distinguishes local preflight refusal from a failed HTTP attempt",async()=>{
+    var handler=new MockHttp{Error=HttpStatusCode.BadGateway};using var http=new HttpClient(handler);
+    var key="";using var p=new Pipeline(new OpenRouter(http,()=>key,new()),new());p.Enable();
+    var timeline=new AudioTimeline();timeline.Advance(2*Vad.Rate,0);
+    await p.SubmitAsync(Audio(),true,timeline.Queue(0,Vad.Rate));key="TEST-ONLY";
+    await p.SubmitAsync(Audio(),true,timeline.Queue(Vad.Rate,2*Vad.Rate));
+    Assert(handler.Paths.Count==1&&timeline.Read().Spans is [{Destination:AudioDestination.Discarded,End:Vad.Rate},{Destination:AudioDestination.Sent}]);
+    timeline.Advance(AudioTimeline.HistorySamples,0);
+    var earliest=timeline.Read(0);
+    Assert(earliest.Start==2*Vad.Rate&&earliest.End==earliest.Start+AudioTimeline.VisibleSamples&&earliest.Spans is [{Destination:AudioDestination.Discarded}]);
 });
 foreach(var clearQueue in new[]{false,true})
 {
@@ -356,7 +377,11 @@ foreach(var clearQueue in new[]{false,true})
 }
 Async("Pending queue expires without sending stale audio",async()=>{
     var at=DateTimeOffset.UtcNow;var c=new SessionCounters();var mock=new MockApi{BlockedStage="stt"};using var p=new Pipeline(mock,new(),()=>at,counters:c);p.Enable();var first=p.SubmitAsync(Audio());await mock.Entered.Task;
-    var stale=Audio();var second=p.SubmitAsync(stale);at+=TimeSpan.FromSeconds(31);Assert(p.QueueDepth==0&&!await second&&stale.All(x=>x==0));mock.Release.SetResult();await first;
+    var timeline=new AudioTimeline();timeline.Advance(Vad.Rate,0);
+    var stale=Audio();var second=p.SubmitAsync(stale,true,timeline.Queue(0,Vad.Rate));
+    Assert(timeline.Read().Spans is [{Destination:AudioDestination.Pending}]);
+    at+=TimeSpan.FromSeconds(31);Assert(p.QueueDepth==0&&!await second&&stale.All(x=>x==0));mock.Release.SetResult();await first;
+    Assert(timeline.Read().Spans is [{Destination:AudioDestination.Discarded}]);
     Assert(mock.Calls.Count==3&&c.Snapshot().QueueExpired==1);
 });
 Async("Queued questions complete without a local HTTP ceiling or duplicate requests",async()=>{
@@ -520,7 +545,7 @@ sealed class MockApi:IStudyApi
     public string Text="O que é mitose?",BlockedStage="";public Judgment Judgment=new(Decision.Respond,.9,.95);public List<string> Calls=new();public List<int> AudioMarks=new();public int MemoryCount;public bool FailAnswer;public string Context="";public IReadOnlyList<Turn> SeenMemory=Array.Empty<Turn>();
     public TaskCompletionSource Entered=new(TaskCreationOptions.RunContinuationsAsynchronously),Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private async Task Stage(string name){Calls.Add(name);if(BlockedStage==name){Entered.TrySetResult();await Release.Task;}}
-    public async Task<string> TranscribeAsync(byte[] wav,CancellationToken token){var text=Text;AudioMarks.Add(wav[44]);await Stage("stt");return text;}
+    public async Task<string> TranscribeAsync(byte[] wav,CancellationToken token,Action? dispatched=null){var text=Text;AudioMarks.Add(wav[44]);dispatched?.Invoke();await Stage("stt");return text;}
     public async Task<Judgment> ClassifyAsync(string transcript,string context,CancellationToken token){Context=context;await Stage("jev");return Judgment;}
     public async Task<StudyAnswer> AnswerAsync(string transcript,IReadOnlyList<Turn> memory,CancellationToken token){MemoryCount=memory.Count;SeenMemory=memory.ToArray();await Stage("answer");if(FailAnswer)throw new ApiException("Mock failed");return new("Um parágrafo\ncurto.");}
 }
