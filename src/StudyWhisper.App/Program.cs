@@ -35,7 +35,7 @@ public static class Program
                 p.Children.Add(Ui.Text("Demonstração offline",20));p.Children.Add(Ui.Text("Sem microfone, chave ou conexão. O som é sintético e a transcrição é uma fixture.",14,Ui.Muted));
                 p.Children.Add(Ui.Button("Simular pergunta",()=>_=controller.SimulateAsync("Qual é a diferença entre mitose e meiose?")));
                 p.Children.Add(Ui.Button("Simular comentário",()=>_=controller.SimulateAsync("Entendi, interessante.")));
-                p.Children.Add(Ui.Button("Configurações",controller.ShowSettings));p.Children.Add(Ui.Button("Simular fala incompleta",()=>_=controller.SimulateAsync("Qual a diferença entre")));p.Children.Add(Ui.Button("Pausar / cancelar",controller.Pause));p.Children.Add(Ui.Button("Limpar sessão",controller.Clear));preview.Show();
+                p.Children.Add(Ui.Button("Configurações",controller.ShowSettings));p.Children.Add(Ui.Button("Simular fala incompleta",()=>_=controller.SimulateAsync("Qual a diferença entre")));p.Children.Add(Ui.Button("Pausar / cancelar",controller.Pause));p.Children.Add(Ui.Button("Limpar conversa",controller.Clear));preview.Show();
             }
         };
         app.Exit+=(_,_)=>{activationWait?.Unregister(null);controller?.Dispose();};

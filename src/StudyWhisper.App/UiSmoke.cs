@@ -41,7 +41,7 @@ public static class UiSmoke
             var buttons=Descendants(compact).OfType<Button>().ToArray();var copyButtons=buttons.Where(b=>AutomationProperties.GetName(b)=="Copiar resposta").ToArray();
             Check("Copy icons are compact and accessible",copyButtons.Length==2&&copyButtons.All(b=>b.ActualWidth<=28&&b.ActualHeight<=28&&b.ToolTip is string));
             copyButtons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check("Copy invokes the correct answer without touching real clipboard",copied.SequenceEqual(new[]{shortTurns[1].Answer}));
-            buttons.Single(b=>AutomationProperties.GetName(b)=="Limpar memória e histórico").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check("Compact clear action is reachable",cleared==1);
+            buttons.Single(b=>AutomationProperties.GetName(b)=="Limpar conversa").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check("Compact clear action is reachable",cleared==1);
             buttons.Single(b=>AutomationProperties.GetName(b)=="Fechar histórico").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check("Compact close action hides popover",!compact.IsVisible);compact.Close();
             c.Orb.SetStatus(new(Phase.Transcribing,"Transcrevendo"));await Yield();Capture(c.Orb,Path.Combine(dir,"orb-transcribing.png"));
             c.Orb.SetStatus(new(Phase.Discarded,"Descartado"));await Yield();Capture(c.Orb,Path.Combine(dir,"orb-discarded.png"));
@@ -55,7 +55,9 @@ public static class UiSmoke
         File.WriteAllText(Path.Combine(dir,"checks.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
     }
     private static async Task Yield() {await System.Windows.Application.Current.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);}
-    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    internal static Rect ScreenBounds(FrameworkElement element)=>new(element.PointToScreen(new Point()),
+        element.PointToScreen(new Point(element.ActualWidth,element.ActualHeight)));
+    internal static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     { for(var i=0;i<VisualTreeHelper.GetChildrenCount(root);i++){var child=VisualTreeHelper.GetChild(root,i);yield return child;foreach(var nested in Descendants(child))yield return nested;} }
     public static RenderTargetBitmap Capture(Window w,string file,double dpi=96)
     {

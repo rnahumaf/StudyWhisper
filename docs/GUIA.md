@@ -21,7 +21,9 @@ O app analisa o primeiro bloco após 30 segundos e os seguintes a cada 29 segund
 
 Com o filtro ativo, o Silero analisa o áudio localmente. O app preserva pausas curtas e margens de 800 ms ao cortar pausas longas. Fala muito baixa ou distante pode passar despercebida. Para enviar o áudio integral, desmarque **Filtrar silêncio na transcrição** em Configurações antes de iniciar.
 
-Clique em **Parar** e aguarde a conclusão antes de sair. A aba **Transcrições** guarda o texto no computador. O botão de seta para baixo volta ao trecho mais recente. Se faltarem marcações de tempo confiáveis, palavras na borda podem aparecer duas vezes.
+Clique em **Parar** e aguarde a conclusão antes de sair. A aba **Transcrições** abre na sessão mais recente. Para ler uma anterior, selecione a data e a hora na lista. A seta para baixo leva ao fim do texto selecionado. Se faltarem marcações de tempo confiáveis, palavras na borda podem aparecer duas vezes.
+
+Para apagar todas as transcrições salvas neste computador, clique na lixeira da aba **Transcrições** ou escolha **Limpar transcrições…** no menu do indicador ou da bandeja. Aguarde o fim da gravação e confirme em **Apagar**. A exclusão é permanente.
 
 ## Perguntas
 
@@ -33,4 +35,4 @@ A aba **Uso** mostra os tempos de áudio e as chamadas desta execução. O tempo
 
 O áudio fica na memória durante o processamento e os blocos selecionados seguem para o serviço de transcrição. No modo Perguntas, o texto segue para o classificador e, quando necessário, para o modelo de resposta. A pesquisa opcional envia a consulta à Exa. Confira as políticas dos provedores antes de iniciar.
 
-**Limpar memória** apaga a conversa da sessão. As transcrições salvas permanecem disponíveis. Para fechar o app, clique com o botão direito no indicador e escolha **Sair**.
+**Limpar conversa** apaga as falas e respostas da sessão e preserva as transcrições salvas. Para fechar o app, clique com o botão direito no indicador e escolha **Sair**.

@@ -15,6 +15,8 @@ O filtro de voz Silero funciona no próprio computador. O modo Perguntas e o fil
 
 Em **Transcrição**, o app reúne 30 segundos de áudio por bloco. Cada bloco seguinte inclui o último segundo do anterior e mais 29 segundos de áudio novo. O texto aparece assim que o serviço responde. Ao clicar em **Parar**, o app processa o trecho final uma única vez se houver áudio novo. Aguarde a conclusão antes de sair.
 
+A aba **Transcrições** abre na sessão mais recente. Selecione outra data e hora para consultar um texto anterior. Para apagar todas as transcrições salvas neste computador, aguarde o fim da gravação, clique na lixeira da aba ou em **Limpar transcrições…** no menu e confirme em **Apagar**. A exclusão é permanente. **Limpar conversa** apaga apenas as falas e respostas da sessão de Perguntas.
+
 A opção **Filtrar silêncio na transcrição** vem ativada por padrão. Na versão 0.1.29, o filtro só libera o envio de um bloco quando o Silero detecta fala nova. Isso reduz os envios durante pausas com barulho de ventilador ou digitação. O app preserva pausas curtas e mantém 800 ms de margem ao cortar pausas longas. O filtro pode confundir ruídos com fala ou deixar passar falas muito breves, baixas ou encobertas pelo ruído. Para enviar o áudio integral, desative o filtro em **Configurações** e salve antes de iniciar.
 
 Abra **Sobre** pelo ícone de informação para conferir a versão, as funcionalidades e o [guia de uso](docs/GUIA.md), disponível também sem conexão.
@@ -23,7 +25,7 @@ Na primeira abertura após uma atualização de versões com reescrita, o app de
 
 ## Escuta e respostas
 
-O indicador fica no canto superior direito. Durante a captura, as barras do anel reagem aos graves, médios e agudos. O símbolo no centro e a legenda mostram a etapa atual. Os pontos se movem durante o processamento. A opção **Reduzir movimento** e a preferência do Windows desativam a animação, mantendo os níveis medidos.
+O indicador fica no canto superior direito e mantém o mesmo tamanho ao iniciar e parar a captura. Em repouso, a faixa fica vazia e os dois horários mostram **00:00**. Durante a captura, as barras do anel reagem aos graves, médios e agudos. O símbolo no centro e a legenda mostram a etapa atual. Os pontos se movem durante o processamento. A opção **Reduzir movimento** e a preferência do Windows desativam a animação, mantendo os níveis medidos.
 
 A faixa acima do anel mostra até 60 segundos de áudio nos dois modos. **Verde contínuo** indica que o app iniciou o envio para transcrição. **Cinza listrado** marca o áudio descartado sem envio. **Âmbar pontilhado** indica áudio ainda no filtro, no bloco em formação ou na fila. Uma tentativa de envio pode falhar. Se o classificador ignorar uma fala já transcrita, ela continua verde.
 
@@ -65,7 +67,7 @@ Instale .NET SDK 8 ou 10 e Inno Setup 6. As dependências são restauradas pelo 
 .\scripts\Test.ps1 -Ui
 .\scripts\Build.ps1
 .\scripts\Verify-Package.ps1
-.\artifacts\publish-0.1.30\StudyWhisper.exe --demo
+.\artifacts\publish-0.1.32\StudyWhisper.exe --demo
 ```
 
 Os testes usam mocks HTTP, relógio controlado e áudio sintético. O modo `--demo` não abre microfone nem faz inferência remota. `Test.ps1 -Ui` renderiza WPF real e verifica foco, rolagem, Markdown e círculo. `Build.ps1` produz EXE autossuficiente, instalador e SHA-256 em `artifacts`, fora do Git. `Verify-Package.ps1` verifica o pacote sem depender de .NET instalado globalmente.

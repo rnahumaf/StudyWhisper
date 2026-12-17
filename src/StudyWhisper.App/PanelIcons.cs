@@ -6,17 +6,18 @@ namespace StudyWhisper.App;
 // Local Lucide SVGs (ISC/MIT), rendered as WPF vectors without a browser or network.
 internal static class PanelIcons
 {
-    private static readonly Dictionary<string,DrawingImage> images=new();
-    public static Image Icon(string name,bool light=false)
+    private static readonly Dictionary<(string Name,Brush Ink),DrawingImage> images=new();
+    public static Image Icon(string name,bool light=false) =>
+        new(){Source=Source(name,light?Brushes.White:Ui.Ink),Width=18,Height=18,Stretch=Stretch.Uniform};
+    public static DrawingImage Source(string name,Brush ink)
     {
-        var key=light?name+"-light":name;
+        var key=(name,ink);
         if(!images.TryGetValue(key,out var image))
         {
             using var stream=typeof(PanelIcons).Assembly.GetManifestResourceStream($"StudyWhisper.Icons.{name}.svg")??throw new InvalidOperationException("Missing icon: "+name);
             var svg=XDocument.Load(stream).Root!;
             var drawing=new DrawingGroup();
             drawing.Children.Add(new GeometryDrawing(Brushes.Transparent,null,new RectangleGeometry(new Rect(0,0,24,24))));
-            var ink=light?Brushes.White:Ui.Ink;
             var pen=new Pen(ink,2){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
             foreach(var e in svg.Elements())
             {
@@ -32,7 +33,7 @@ internal static class PanelIcons
             }
             image=new DrawingImage(drawing);image.Freeze();images.Add(key,image);
         }
-        return new Image{Source=image,Width=18,Height=18,Stretch=Stretch.Uniform};
+        return image;
     }
     public static Button Button(string icon,string label,Action action,bool primary=false)
     {

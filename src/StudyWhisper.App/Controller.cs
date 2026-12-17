@@ -49,14 +49,15 @@ public sealed class Controller : IDisposable
     private readonly DemoApi demoApi=new();
     private bool disposed;
     private readonly RecordingJournal recordings;
+    private readonly SemaphoreSlim historyAccess=new(1,1);
     private RecordingSession? recording;
     private readonly Dictionary<string,RecordingSnapshot> completedRecordings=new();
     private long modeVersion;
     private Task interruptedRecordingIdle=Task.CompletedTask;
-    private bool changingMode,stoppingRecording;
-    public string? ActiveRecordingId=>recording?.Id;
+    private bool changingMode,stoppingRecording,clearingRecordings;
     public bool RecordingActive=>recording is not null;
-    public bool ModeReady=>!changingMode&&!stoppingRecording;
+    public bool ModeReady=>!changingMode&&!stoppingRecording&&(!clearingRecordings||SelectedMode==StudyMode.Questions);
+    internal bool CanClearRecordings=>!RecordingActive&&ModeReady&&!clearingRecordings;
     private readonly Dispatcher dispatcher=System.Windows.Application.Current.Dispatcher;
     public Controller(bool demo,bool smoke=false,string? dataRoot=null)
     {
@@ -65,7 +66,7 @@ public sealed class Controller : IDisposable
         try{recordings.Recover();}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){HistoryNotice="Não foi possível atualizar todo o histórico. Confira as permissões da pasta de transcrições e reabra o app.";}
         try{Store.DiscardLegacyRewriteWork();}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){HistoryNotice=(HistoryNotice+" Não foi possível concluir a limpeza dos rascunhos antigos. Confira o acesso ao armazenamento e reabra o app.").Trim();}
         updateSession=demo||smoke?null:Store.ReadUpdateSession();if(updateSession is not null)tracker.RestoreUsedForUpdate(updateSession.UsedCalls);if(updateSession?.CounterState is not null)Counters.Restore(updateSession.CounterState);
-        Orb=new OrbWindow(TogglePanel,Clear,()=>System.Windows.Application.Current.Shutdown(),openPanel:ShowPanel);Popover=new PopoverWindow(Clear);
+        Orb=new OrbWindow(TogglePanel,Clear,()=>System.Windows.Application.Current.Shutdown(),openPanel:ShowPanel,clearRecordings:ConfirmClearRecordings);Popover=new PopoverWindow(Clear);
         Orb.Configure(Settings.ReduceMotion);
         CreatePipeline(updateSession?.History);
         controls=new CaptureControls(this,compact:true);Orb.AttachTools(controls);
@@ -98,8 +99,15 @@ public sealed class Controller : IDisposable
         if(!smoke)
         {
             tray=new Forms.NotifyIcon{Icon=System.Drawing.SystemIcons.Information,Text="StudyWhisper • Microfone desligado",Visible=true};
-            var menu=new Forms.ContextMenuStrip{Font=new System.Drawing.Font("Segoe UI",8.25f)};
-            menu.Items.Add("Abrir painel",null,(_,_)=>ShowPanel());menu.Items.Add("Limpar memória",null,(_,_)=>Clear());menu.Items.Add("Sair",null,(_,_)=>System.Windows.Application.Current.Shutdown());
+            var menu=new Forms.ContextMenuStrip
+            {
+                Font=new System.Drawing.Font("Segoe UI",9.75f),ShowImageMargin=false,
+                BackColor=System.Drawing.Color.White,ForeColor=System.Drawing.Color.FromArgb(32,43,57)
+            };
+            menu.Items.Add("Abrir painel",null,(_,_)=>ShowPanel());
+            menu.Items.Add("Limpar conversa",null,(_,_)=>Clear());
+            menu.Items.Add("Limpar transcrições…",null,(_,_)=>ConfirmClearRecordings());
+            menu.Items.Add("Sair",null,(_,_)=>System.Windows.Application.Current.Shutdown());
             menu.AutoClose=true;
             menu.Opened+=(_,_)=>{trayDismissal?.Dispose();trayDismissal=new(()=>new[]{menu.Handle},()=>menu.Close());};
             menu.Closed+=(_,_)=>{trayDismissal?.Dispose();trayDismissal=null;};
@@ -177,12 +185,50 @@ public sealed class Controller : IDisposable
     public IReadOnlyList<Turn> History=>pipeline.History;
     internal async Task LoadSavedRecordingsAsync()
     {
-        var saved=await Task.Run(recordings.ReadAll);
-        if(disposed)return;
-        foreach(var item in saved)
+        // A read started before deletion must never repopulate the cleared list.
+        await historyAccess.WaitAsync();
+        try
         {
-            // A live or just-finished session always has fresher data than the background read.
-            if(item.Id!=recording?.Id)completedRecordings.TryAdd(item.Id,item);
+            var saved=await Task.Run(recordings.ReadAll);
+            if(disposed)return;
+            foreach(var item in saved)
+            {
+                // A live or just-finished session always has fresher data than the background read.
+                if(item.Id!=recording?.Id)completedRecordings.TryAdd(item.Id,item);
+            }
+        }
+        finally{historyAccess.Release();}
+    }
+    internal void ConfirmClearRecordings()
+    {
+        if(disposed||clearingRecordings)return;
+        var dialog=new ClearTranscriptsDialog(this);
+        if(dashboard?.DisplaysContent==true)
+        {
+            dialog.Owner=dashboard;
+            dialog.WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        }
+        dialog.ShowDialog();
+    }
+    internal async Task ClearRecordingsAsync()
+    {
+        if(disposed||!CanClearRecordings)throw new InvalidOperationException("Aguarde o fim da transcrição.");
+        clearingRecordings=true;
+        UpdateControls();
+        await historyAccess.WaitAsync();
+        try
+        {
+            var failed=await Task.Run(recordings.ClearHistory);
+            foreach(var id in completedRecordings.Keys.Where(id=>!failed.Contains(id)).ToArray())
+                completedRecordings.Remove(id);
+            if(!disposed)dashboard?.RecordingsChanged(cleared:failed.Count==0);
+            if(failed.Count>0)throw new IOException("Não foi possível excluir todas as transcrições.");
+        }
+        finally
+        {
+            historyAccess.Release();
+            clearingRecordings=false;
+            if(!disposed)UpdateControls();
         }
     }
     public IReadOnlyList<RecordingSnapshot> Recordings
@@ -190,9 +236,8 @@ public sealed class Controller : IDisposable
         get
         {
             var live=recording?.Snapshot;
-            var snapshots=completedRecordings.Values.Where(s=>s.Id!=live?.Id);
-            if(live is not null)snapshots=snapshots.Append(live);
-            return snapshots.OrderByDescending(s=>s.Started).ToArray();
+            var saved=completedRecordings.Values.Where(s=>s.Id!=live?.Id).OrderByDescending(s=>s.Started);
+            return live is null?saved.ToArray():saved.Prepend(live).ToArray();
         }
     }
     public IReadOnlyList<SessionTranscript> SessionTranscripts=>sessionTranscripts.ToArray();
@@ -244,7 +289,7 @@ public sealed class Controller : IDisposable
             lock(audioLock){recording=current;gate?.Reset();demoVad?.Reset();}
             SetTimeline(current.Timeline);
             changingMode=false;RefreshRecording();
-            if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage,current.Id);
+            if(dashboard?.IsVisible==true)dashboard.ShowModePage(ModePage);
             if(!Demo){healthTimer.Start();capture.Start();}
         }
         catch(NativeDependencyException ex){ShowDependencyProblem(ex.Problem);}
@@ -273,7 +318,7 @@ public sealed class Controller : IDisposable
             healthTimer.Stop();capture.Stop();await current.StopAsync();
             if(disposed||!ReferenceEquals(recording,current))return;
             lock(audioLock){completedRecordings[current.Id]=current.Snapshot;recording=null;current.Dispose();}
-            SetTimeline(null);activeKey="";captureStatus=null;Orb.SetRecordingState("");dashboard?.RefreshData();
+            SetTimeline(null);activeKey="";captureStatus=null;Orb.SetRecordingState("");dashboard?.RefreshData(selectLatest:true);
             stoppingRecording=false;
             lastStatus=new(Phase.Paused,"Microfone desligado");Orb.SetStatus(lastStatus);RefreshCaptureHealth();UpdateTray();
         }

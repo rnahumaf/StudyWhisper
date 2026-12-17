@@ -125,6 +125,31 @@ void RecordingTest(string name,Func<RecordingJournal,Task> run)=>Async(name,asyn
     try{await run(new RecordingJournal(root.FullName));}
     finally{root.Delete(true);}
 });
+Add("Clearing saved transcripts deletes both journal formats and preserves unrelated files",()=>{
+    var root=Directory.CreateTempSubdirectory("StudyWhisper-clear-test-");
+    try
+    {
+        var journal=new RecordingJournal(root.FullName);
+        var id=journal.Create("mock/stt");
+        var other=journal.Create("mock/stt");
+        var legacy=Path.Combine(root.FullName,id+".jsonl");
+        var current=Path.Combine(root.FullName,other+".v2.jsonl");
+        File.Copy(Path.Combine(root.FullName,id+".v2.jsonl"),legacy);
+        var unrelated=Path.Combine(root.FullName,"other.jsonl");
+        var foreign=Path.Combine(root.FullName,id+".txt");
+        File.WriteAllText(unrelated,"fixture");File.WriteAllText(foreign,"fixture");
+        if(OperatingSystem.IsWindows())
+        {
+            using var held=File.Open(current,FileMode.Open,FileAccess.Read,FileShare.Read);
+            Assert(journal.ClearHistory().SetEquals(new[]{other}));
+            Assert(File.Exists(current)&&!File.Exists(legacy)&&journal.ReadAll().Single().Id==other);
+        }
+        Assert(journal.ClearHistory().Count==0&&!File.Exists(legacy)&&!File.Exists(current));
+        Assert(new RecordingJournal(root.FullName).ReadAll().Count==0);
+        Assert(File.ReadAllText(unrelated)=="fixture"&&File.ReadAllText(foreign)=="fixture");
+    }
+    finally{root.Delete(true);}
+});
 Add("Existing settings turn on silence filtering and an explicit opt-out persists",()=>{
     Assert(JsonSerializer.Deserialize<Settings>("{}")!.FilterRecordingSilence);
     Assert(!JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new Settings{FilterRecordingSilence=false}))!.FilterRecordingSilence);

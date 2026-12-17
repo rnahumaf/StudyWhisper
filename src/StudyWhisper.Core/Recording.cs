@@ -21,7 +21,9 @@ public sealed record RecordingSnapshot(string Id,DateTimeOffset Started,string M
     }
     public string OriginalTranscript=>string.Join(Environment.NewLine+Environment.NewLine,Segments.Where(s=>s.OriginalText.Length>0).Select(s=>$"[{s.From:0.0}–{s.To:0.0}s · trecho {s.Sequence}]\n{s.OriginalText}"));
     public bool NeedsReview=>Visible.Any(s=>s.NeedsReview);
-    public string Label=>$"{Started.LocalDateTime:d} {Started.LocalDateTime:T} · {StateLabel(State)}";
+    public string LocalStart=>$"{Started.LocalDateTime:d} {Started.LocalDateTime:T}";
+    public string Status=>StateLabel(State);
+    public string Label=>$"{LocalStart} · {Status}";
     public static string StateLabel(RecordingState state)=>state switch{RecordingState.Recording=>"Transcrevendo",RecordingState.Stopping=>"Finalizando",RecordingState.Completed=>"Concluída",_=>"Interrompida"};
 }
 
@@ -43,7 +45,7 @@ public sealed class RecordingJournal
         {
             var name=Path.GetFileNameWithoutExtension(file);
             var id=name.EndsWith(".v2",StringComparison.Ordinal)?name[..^3]:name;
-            if(Guid.TryParseExact(id,"N",out _))yield return(id,file);
+            if(id.Length==32&&Guid.TryParseExact(id,"N",out _))yield return(id,file);
         }
     }
     public void Append(string id,RecordingEntry entry){lock(writeSync)AppendFile(PathFor(id),entry);}
@@ -54,6 +56,33 @@ public sealed class RecordingJournal
         stream.Write(bytes);stream.Flush(true);
     }
     public IReadOnlyList<RecordingSnapshot> ReadAll()=>!Directory.Exists(root)?Array.Empty<RecordingSnapshot>():Files().Select(f=>f.Id).Distinct(StringComparer.Ordinal).Select(Read).OrderByDescending(s=>s.Started).ToArray();
+    // Delete only journal files, including both formats if a session has a legacy copy.
+    public IReadOnlySet<string> ClearHistory()
+    {
+        var failed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock(writeSync)
+        {
+            try
+            {
+                if(File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("Pasta de histórico redirecionada.");
+            }
+            catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException){return failed;}
+
+            // Finish enumeration before removing anything, in case directory access fails.
+            foreach(var (id,file) in Files().ToArray())
+            {
+                try
+                {
+                    if(File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
+                        throw new IOException("Arquivo de histórico redirecionado.");
+                    File.Delete(file);
+                }
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){failed.Add(id);}
+            }
+        }
+        return failed;
+    }
     public RecordingSnapshot Read(string id)=>ToSnapshot(id,ReadEntries(PathFor(id)));
     private static RecordingSnapshot ToSnapshot(string id,List<RecordingEntry> entries)
     {

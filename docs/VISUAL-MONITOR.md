@@ -1,6 +1,6 @@
-# Indicador de áudio — 0.1.30
+# Indicador de áudio — 0.1.32
 
-O indicador passivo mantém a largura de 116 DIP e a posição no canto superior direito. A altura passa de 116 para 158 DIP durante a captura e a finalização da transcrição. O painel e o balão usam a área disponível abaixo do indicador ou ao lado dele. A faixa, o anel e os controles compartilham uma janela sem ativação do foco.
+O indicador passivo mede 116 × 158 DIP e fica no canto superior direito. A faixa, o anel, a legenda e os controles mantêm suas posições em repouso, durante a captura e na finalização da transcrição. O painel e o balão usam a área disponível abaixo do indicador ou ao lado dele. O indicador preserva o foco da janela ativa.
 
 ## Anel
 
@@ -18,7 +18,7 @@ Cada captura tem uma `AudioTimeline` em RAM. Ela acompanha a posição das amost
 
 Em Perguntas, os limites vêm de `SpeechSegment` e das amostras ainda retidas pelo detector. Em Transcrição, cada `RecordingRange` identifica uma parte do WAV na escala original. Uma pausa removida entre duas falas fica visível mesmo que ambas sigam na mesma chamada. Sobreposições aparecem uma só vez. O envio tem precedência sobre a pendência, que tem precedência sobre o descarte. A aba Uso continua contabilizando todas as tentativas, inclusive amostras reenviadas nas bordas.
 
-A faixa exibe até 60 segundos. A roda e o arraste fixam a posição na captura, dentro do limite de retenção. **Ao vivo** retoma o acompanhamento. A dica mostra o intervalo visível sob o ponteiro. Encerrar a captura remove a faixa. Nenhum dado dela vai para o histórico em disco.
+A faixa exibe até 60 segundos. A roda e o arraste fixam a posição na captura, dentro do limite de retenção. **Ao vivo** retoma o acompanhamento. A dica mostra o intervalo visível sob o ponteiro. Ao fim da sessão, o indicador descarta os intervalos e volta a mostrar a faixa vazia com os dois horários em **00:00**. A consulta fica desativada até a próxima captura. Nenhum dado da faixa vai para o histórico em disco.
 
 ## Referência histórica da versão 0.1.5
 

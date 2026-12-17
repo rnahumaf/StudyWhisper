@@ -11,8 +11,8 @@ internal static class OverlaySmoke
         {
             var r=MonitorAnchor.Bounds(work,dpi);
             check($"Physical work area {work.X},{work.Y} DPI {dpi}",r.Width==r.Height&&r.Width==(int)Math.Round(72*dpi/96.0)&&work.Contains(r)&&r.Right==work.Right-(int)Math.Round(20*dpi/96.0));
-            var activePanel=MonitorAnchor.Bounds(work,dpi,new Size(116,158));
-            check($"Recording anchor {work.X},{work.Y} DPI {dpi}",activePanel.Width==(int)Math.Round(116*dpi/96.0)&&activePanel.Height==(int)Math.Round(158*dpi/96.0)&&activePanel.Right==r.Right&&activePanel.Top==r.Top&&work.Contains(activePanel));
+            var panel=MonitorAnchor.Bounds(work,dpi,c.Orb.OverlaySize);
+            check($"Fixed indicator anchor {work.X},{work.Y} DPI {dpi}",panel.Width==(int)Math.Round(116*dpi/96.0)&&panel.Height==(int)Math.Round(158*dpi/96.0)&&panel.Right==r.Right&&panel.Top==r.Top&&work.Contains(panel));
         }
         check("Primary switch preserves existing monitor",MonitorAnchor.Select("HDMI",new[]{("Laptop",true),("HDMI",false)})=="HDMI");
         check("HDMI removal falls back to primary",MonitorAnchor.Select("HDMI",new[]{("Laptop",true)})=="Laptop");
@@ -74,19 +74,34 @@ internal static class OverlaySmoke
         }
         c.Orb.Show();await Idle();
         var foreground=PassiveWindow.GetForegroundWindow();
-        var left=c.Orb.Left;var top=c.Orb.Top;
+        var strip=c.Orb.Strip;
+        var ring=UiSmoke.Descendants(c.Orb).OfType<FlowDrawing>().Single();
+        var controls=UiSmoke.Descendants(c.Orb).OfType<CaptureControls>().Single();
+        var startStop=controls.Children.OfType<Button>().Single();
+        var parts=new FrameworkElement[]{c.Orb,strip,ring,controls,startStop};
+        var initialBounds=parts.Select(UiSmoke.ScreenBounds).ToArray();
+        bool Stable()=>parts.Select(UiSmoke.ScreenBounds).SequenceEqual(initialBounds);
+        bool Reset()=>strip.IsVisible&&!strip.IsHitTestVisible&&strip.View is null&&strip.Following&&c.Orb.Caption=="Parado"&&
+            UiSmoke.Descendants(strip).OfType<TextBlock>().Where(t=>t.IsVisible).Select(t=>t.Text).SequenceEqual(["00:00","00:00"])&&
+            !UiSmoke.Descendants(strip).Any(t=>t is Button {IsVisible:true} or System.Windows.Shapes.Ellipse {IsVisible:true});
+        check("Idle indicator reserves the entire strip with zero times",c.Orb.ActualWidth==116&&c.Orb.ActualHeight==158&&
+            strip.ActualWidth==100&&strip.ActualHeight==42&&Reset());
+        foreach(var dpi in new[]{96,120,144,192})
+        {
+            var bitmap=UiSmoke.Capture(c.Orb,Path.Combine(dir,$"ring-idle-{dpi}.png"),dpi);
+            check("Idle ring and strip render at "+dpi,bitmap.PixelWidth==116*dpi/96&&bitmap.PixelHeight==(int)Math.Ceiling(158*dpi/96.0));
+        }
         c.ToggleHistory();await Idle();
+        var popover=UiSmoke.ScreenBounds(c.Popover);
         c.ToggleCapture();await Idle();check("Demo monitoring enables",c.MonitoringEnabled);
-        check("An open popover follows the expanded indicator without overlapping controls",
-            c.Popover.IsVisible&&(c.Popover.Top>=c.Orb.Top+c.Orb.ActualHeight-1||c.Popover.Left+c.Popover.ActualWidth<=c.Orb.Left+1));
+        check("An open popover stays in place without overlapping controls",c.Popover.IsVisible&&
+            UiSmoke.ScreenBounds(c.Popover)==popover&&(c.Popover.Top>=c.Orb.Top+c.Orb.ActualHeight-1||c.Popover.Left+c.Popover.ActualWidth<=c.Orb.Left+1));
         c.Popover.Hide();
         void Feed(int voice,int quiet)
         {
             foreach(var frame in Wav.Synthetic(voice,quiet)){c.SimulateFrame(frame);Array.Clear(frame);}
         }
-        var strip=c.Orb.Strip;
-        check("Ring adds the strip above the controls at the same top-right anchor",strip.IsVisible&&
-            c.Orb.ActualWidth==116&&c.Orb.ActualHeight==158&&c.Orb.Top==top&&c.Orb.Left==left&&strip.ActualWidth==100);
+        check("Questions activates the strip without moving the indicator or its controls",strip.IsVisible&&strip.IsHitTestVisible&&Stable());
         Feed(0,2700);Feed(450,500);Feed(200,0);await Idle();
         check("Questions renders measured input during STT and the three real destinations",c.Orb.Bands.Intensity>0&&
             strip.View!.Spans.Select(s=>s.Destination).Distinct().Count()==3&&c.Orb.Caption=="Transcrevendo");
@@ -104,7 +119,7 @@ internal static class OverlaySmoke
         check("Back to live restores following without changing focus",strip.Following&&strip.View.End==strip.View.Captured&&
             c.Orb.NoActivateVerified&&PassiveWindow.GetForegroundWindow()==foreground);
         c.Pause();await Idle();check("Pause stops monitoring and preserves history",!c.MonitoringEnabled&&c.History.Count==0);
-        check("Pause clears the strip and restores the original controls",!strip.IsVisible&&strip.View==null&&c.Orb.ActualHeight==116);
+        check("Pause clears the strip without moving the indicator or its controls",Reset()&&Stable());
         for(var n=0;n<50;n++)
         {
             click.Begin(new(36,36));if(click.End(new(36,36),true))c.ToggleCapture();
@@ -115,6 +130,7 @@ internal static class OverlaySmoke
         c.SelectMode(StudyMode.Questions);
         check("Mode selection leaves active recording intact",wasRecording&&c.RecordingActive&&!c.MonitoringEnabled);
         Feed(500,0);await Idle();
+        check("Recording keeps the ring and controls in place",Stable());
         check("Recording measures sound before sending its first block",c.Orb.Bands.Intensity>0&&strip.IsVisible&&
             strip.View!.Spans is [{Destination:AudioDestination.Pending}]&&c.Orb.Caption=="Escutando");
         Feed(1200,0);
@@ -127,12 +143,16 @@ internal static class OverlaySmoke
         check("Reduced motion preserves real recording levels and focus",c.Orb.Bands.Intensity>0&&!c.Orb.AnimationRunning&&
             c.Orb.NoActivateVerified&&PassiveWindow.GetForegroundWindow()==foreground);
         c.Orb.Configure(false);
-        await c.StopRecordingAsync();
+        var stopping=c.StopRecordingAsync();await Idle();
+        check("Finalization keeps the indicator and controls in place",Stable());
+        await stopping;await Idle();
         check("Recording stops through its existing dedicated action",!c.RecordingActive&&!c.MonitoringEnabled);
+        check("Stop resets the strip without moving controls or taking focus",Reset()&&Stable()&&
+            c.Orb.NoActivateVerified&&PassiveWindow.GetForegroundWindow()==foreground);
         c.SelectMode(StudyMode.Questions);
         // Ensure native DPI/resize notifications restore the canonical DIP content.
         c.Orb.Width=110;c.Orb.Height=50;await Idle();await Idle();
-        check("Native resize restores unified panel DIP square",Math.Abs(c.Orb.ActualWidth-OrbWindow.PanelSize)<1&&Math.Abs(c.Orb.ActualHeight-OrbWindow.PanelSize)<1);
+        check("Native resize restores the fixed indicator and controls",Stable());
         UiSmoke.Capture(c.Orb,Path.Combine(dir,"overlay-canonical.png"));
     }
     private static async Task Idle()=>await System.Windows.Application.Current.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);

@@ -66,7 +66,11 @@ internal sealed class FlowDrawing : FrameworkElement
                 d.DrawLine(Standby[i/8],Center+v*26,Center+v*27.5);
             }
             d.Pop();
-            if(scene==LensScene.Paused){Text(d,"\uE769",36,31,24,Ui.Muted,true);Text(d,"Parado",36,50,11,Ui.Muted);}
+            if(scene==LensScene.Paused)
+            {
+                Text(d,"\uE769",36,owner.HasTools?36:31,24,Ui.Muted,true);
+                if(!owner.HasTools)Text(d,"Parado",36,50,11,Ui.Muted);
+            }
             else Symbol(d,scene);
         }
         else

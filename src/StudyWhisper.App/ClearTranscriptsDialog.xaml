@@ -1,0 +1,45 @@
+<Window x:Class="StudyWhisper.App.ClearTranscriptsDialog" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:StudyWhisper.App"
+        Title="Limpar transcrições" Width="366" SizeToContent="Height" WindowStyle="None"
+        ShowInTaskbar="False" ResizeMode="NoResize" Topmost="True" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI" FontSize="13" Foreground="{x:Static local:Ui.Ink}" UseLayoutRounding="True"
+        AllowsTransparency="True" Background="Transparent">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Border Background="White" BorderBrush="{x:Static local:Ui.Line}" BorderThickness="1" CornerRadius="7" Padding="15,12">
+        <StackPanel>
+            <TextBlock FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Text="Apagar todas as transcrições?"/>
+            <TextBlock x:Name="Explanation" Margin="0,8,0,14" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                       Text="Os textos salvos neste computador serão excluídos. Você não poderá recuperá-los."/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="Cancel" IsCancel="True" IsDefault="True" Background="#EDF3F6"
+                        Foreground="{x:Static local:Ui.Ink}" Content="Cancelar" Margin="0,0,8,0"/>
+                <Button x:Name="Delete" Background="#9D363B" Foreground="White" Content="Apagar"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

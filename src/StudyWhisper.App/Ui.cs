@@ -81,7 +81,7 @@ public sealed class PopoverWindow : PassiveWindow
         layout=new DockPanel{Margin=new Thickness(12)};
         var header=new DockPanel{LastChildFill=true,Margin=new Thickness(0,0,0,5)};
         var close=Ui.IconButton("\uE711","Fechar histórico",Hide);DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);
-        var clearButton=Ui.IconButton("\uE74D","Limpar memória e histórico",clear);DockPanel.SetDock(clearButton,Dock.Right);header.Children.Add(clearButton);
+        var clearButton=Ui.IconButton("\uE74D","Limpar conversa",clear);DockPanel.SetDock(clearButton,Dock.Right);header.Children.Add(clearButton);
         var title=Ui.Text("Histórico da sessão",13,Ui.Muted);title.Margin=new Thickness(0);title.VerticalAlignment=VerticalAlignment.Center;title.ToolTip="Fechamento automático pausado enquanto você lê ou interage.";header.Children.Add(title);
         DockPanel.SetDock(header,Dock.Top);layout.Children.Add(header);
         scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=turns};layout.Children.Add(scroll);

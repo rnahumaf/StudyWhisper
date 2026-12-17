@@ -78,7 +78,7 @@ public sealed class DashboardWindow : Window
         AutomationProperties.SetName(speech,"Falas desta sessão");AutomationProperties.SetName(heard,"Fala transcrita no modo Perguntas");
         speech.SelectionChanged+=(_,_)=>RenderSpeech();
 
-        transcripts=new TranscriptsView(()=>controller.Recordings,controller.LoadSavedRecordingsAsync);
+        transcripts=new TranscriptsView(()=>controller.Recordings,controller.ConfirmClearRecordings,controller.LoadSavedRecordingsAsync);
         Settings=new SettingsView(controller);Usage=new UsageView(controller);
         pages.Items.Add(new TabItem{Header="Respostas",Content=answerPage});
         pages.Items.Add(new TabItem{Header="Falas",Content=heardPage});
@@ -93,9 +93,9 @@ public sealed class DashboardWindow : Window
         bar.Children.Add(back);bar.Children.Add(pageTitle);
         var rule=new Border{Child=bar,BorderBrush=Ui.Line,BorderThickness=new Thickness(0,0,0,1),Margin=new Thickness(0,0,0,10)};
         DockPanel.SetDock(rule,Dock.Top);secondary.Children.Add(rule);secondary.Children.Add(detail);
-        pages.SelectionChanged+=(_,e)=>{if(e.Source==pages){copyNotice.Visibility=Visibility.Collapsed;RefreshData();}};
-        IsVisibleChanged+=(_,_)=>{if(DisplaysContent){controller.Popover.Hide();RefreshData();}};
-        StateChanged+=(_,_)=>{if(DisplaysContent){controller.Popover.Hide();RefreshData();}};
+        pages.SelectionChanged+=(_,e)=>{if(e.Source==pages){copyNotice.Visibility=Visibility.Collapsed;RefreshData(selectLatest:true);}};
+        IsVisibleChanged+=(_,_)=>{if(DisplaysContent){controller.Popover.Hide();RefreshData(selectLatest:true);}};
+        StateChanged+=(_,_)=>{if(DisplaysContent){controller.Popover.Hide();RefreshData(selectLatest:true);}};
         Closing+=(_,e)=>{if(!destroying){e.Cancel=true;Hide();}};
         KeyDown+=(_,e)=>
         {
@@ -108,7 +108,7 @@ public sealed class DashboardWindow : Window
 
     public void Open(string page)
     {
-        ShowModePage(page,controller.ActiveRecordingId);
+        ShowModePage(page);
         Place();Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();
         RefreshControls();
     }
@@ -116,7 +116,7 @@ public sealed class DashboardWindow : Window
     private void Back()
     {
         var focus=detail.Content==Settings?settingsButton:aboutButton;
-        SetDetail(null,"");RefreshData();focus.Focus();
+        SetDetail(null,"");RefreshData(selectLatest:true);focus.Focus();
     }
     private void SetDetail(FrameworkElement? view,string title)
     {
@@ -128,14 +128,13 @@ public sealed class DashboardWindow : Window
         copyNotice.Visibility=Visibility.Collapsed;
         if(view!=null&&IsVisible)back.Focus();
     }
-    public void ShowModePage(string page,string? recordingId=null)
+    public void ShowModePage(string page)
     {
         if(page=="Configurações"){SetDetail(Settings,page);Settings.RefreshActions();return;}
         if(page=="Sobre"){SetDetail(About,page);return;}
         SetDetail(null,"");
         pages.SelectedItem=pages.Items.Cast<TabItem>().First(item=>Equals(item.Header,page));
-        if(page=="Transcrições"&&recordingId!=null)transcripts.Refresh(recordingId);
-        RefreshData();
+        RefreshData(selectLatest:true);
     }
 
     private void Place()
@@ -155,7 +154,9 @@ public sealed class DashboardWindow : Window
         if(detail.Content==Settings)Settings.RefreshActions();
     }
 
-    public void RefreshData()
+    internal void RecordingsChanged(bool cleared)=>transcripts.HistoryChanged(cleared);
+
+    public void RefreshData(bool selectLatest=false)
     {
         if(!DisplaysContent)return;
         RefreshControls();
@@ -164,7 +165,7 @@ public sealed class DashboardWindow : Window
         {
             case 0:RenderAnswers();break;
             case 1:RefreshSpeech();break;
-            case 2:transcripts.Refresh();break;
+            case 2:transcripts.Refresh(selectLatest);break;
         }
     }
     private void RenderAnswers()

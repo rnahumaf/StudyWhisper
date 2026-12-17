@@ -12,7 +12,7 @@ public sealed class OrbWindow : PassiveWindow
     public const double PanelSize=116;
     internal bool HasTools {get;private set;}
     internal bool ShowingRing=>HasTools&&timeline!=null;
-    internal Size OverlaySize=>HasTools?new Size(PanelSize,PanelSize+(ShowingRing?AudioStrip.StripHeight:0)):new Size(72,72);
+    internal Size OverlaySize=>HasTools?new Size(PanelSize,PanelSize+AudioStrip.StripHeight):new Size(72,72);
     internal Rect AvailablePanelSpace(double minimumWidth,double minimumHeight)
     {
         var work=SystemParameters.WorkArea;
@@ -34,14 +34,16 @@ public sealed class OrbWindow : PassiveWindow
     }
     internal void AttachTools(CaptureControls tools)
     {
-        HasTools=true;Width=Height=PanelSize;
+        HasTools=true;Width=OverlaySize.Width;Height=OverlaySize.Height;
         Content=null;
         var layout=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+        var indicator=new Grid{Height=76,Margin=new Thickness(0,0,0,3)};
         drawing.Width=drawing.Height=72;drawing.HorizontalAlignment=HorizontalAlignment.Center;
+        drawing.VerticalAlignment=VerticalAlignment.Top;drawing.Margin=new Thickness(0,-4,0,0);
         indicator.Children.Add(drawing);indicator.Children.Add(caption);
         layout.Children.Add(Strip);layout.Children.Add(indicator);layout.Children.Add(tools);
         var surface=new Border{Background=Brushes.White,BorderBrush=Ui.Line,BorderThickness=new Thickness(1),Padding=new Thickness(2),CornerRadius=new CornerRadius(16),Child=layout,ContextMenu=drawing.ContextMenu};
-        drawing.ContextMenu=null;Content=surface;anchor.Request();
+        drawing.ContextMenu=null;Content=surface;UpdateHelp();anchor.Request();
     }
     public FlowState Flow {get;}=new();
     public AudioBands Bands {get;private set;}
@@ -89,7 +91,6 @@ public sealed class OrbWindow : PassiveWindow
         }
     }
     private readonly FlowDrawing drawing;
-    private readonly Grid indicator=new(){Height=72};
     private readonly TextBlock caption=new(){FontSize=11,FontWeight=FontWeights.SemiBold,Foreground=Ui.Ink,
         VerticalAlignment=VerticalAlignment.Bottom,HorizontalAlignment=HorizontalAlignment.Center,IsHitTestVisible=false};
     internal AudioStrip Strip {get;}=new();
@@ -101,11 +102,6 @@ public sealed class OrbWindow : PassiveWindow
     {
         timeline=value;recordingFilter=filtering;Bands=AudioBands.Silent;
         Strip.Bind(value);
-        indicator.Height=ShowingRing?76:72;
-        indicator.Margin=new Thickness(0,0,0,ShowingRing?3:0);
-        drawing.VerticalAlignment=VerticalAlignment.Top;
-        drawing.Margin=new Thickness(0,ShowingRing?-4:0,0,0);
-        Height=OverlaySize.Height;anchor.Request();
         RefreshVisual();RefreshTimer();
     }
     private readonly MonitorAnchor anchor;
@@ -130,7 +126,7 @@ public sealed class OrbWindow : PassiveWindow
     internal double Motion=>EffectiveReduceMotion?0:Environment.TickCount64/1000.0;
     internal double SceneOpacity=>EffectiveReduceMotion||!Flow.Enabled?1:.4+.6*Math.Clamp(Stopwatch.GetElapsedTime(transitionAt).TotalMilliseconds/150,0,1);
     private bool Transitioning=>Stopwatch.GetElapsedTime(transitionAt).TotalMilliseconds<150;
-    public OrbWindow(Action togglePanel,Action clear,Action exit,Action? openPanel=null)
+    public OrbWindow(Action togglePanel,Action clear,Action exit,Action? openPanel=null,Action? clearRecordings=null)
     {
         Title="StudyWhisper · Monitoramento";Width=Height=72;AllowsTransparency=true;Background=Brushes.Transparent;
         drawing=new FlowDrawing(this){Cursor=Cursors.Hand};Content=drawing;
@@ -140,11 +136,18 @@ public sealed class OrbWindow : PassiveWindow
         drawing.MouseMove+=(_,e)=>click.Move(e.GetPosition(drawing));
         drawing.LostMouseCapture+=(_,_)=>click.Cancel();
         drawing.MouseLeftButtonUp+=(_,e)=>{var p=e.GetPosition(drawing);var invoke=click.End(p,p.X>=0&&p.Y>=0&&p.X<=drawing.ActualWidth&&p.Y<=drawing.ActualHeight);drawing.ReleaseMouseCapture();e.Handled=true;if(invoke)togglePanel();};
-        var menu=new ContextMenu{StaysOpen=false};
+        var menu=(ContextMenu)Application.LoadComponent(new Uri("/StudyWhisper;component/OrbMenu.xaml",UriKind.Relative));
         menu.Opened+=(_,_)=>{menuDismissal?.Dispose();menuDismissal=new(()=>new[]{(PresentationSource.FromVisual(menu) as System.Windows.Interop.HwndSource)?.Handle??IntPtr.Zero},()=>menu.IsOpen=false);};
         menu.Closed+=(_,_)=>{menuDismissal?.Dispose();menuDismissal=null;};
-        foreach(var (label,action) in new[]{("Abrir painel",openPanel??togglePanel),("Limpar memória",clear),("Sair",exit)})
-        {var item=new MenuItem{Header=label};item.Click+=(_,_)=>action();menu.Items.Add(item);}drawing.ContextMenu=menu;
+        void AddItem(string label,Action action)
+        {
+            var item=new MenuItem{Header=label};item.Click+=(_,_)=>action();menu.Items.Add(item);
+        }
+        AddItem("Abrir painel",openPanel??togglePanel);
+        AddItem("Limpar conversa",clear);
+        if(clearRecordings!=null)AddItem("Limpar transcrições…",clearRecordings);
+        AddItem("Sair",exit);
+        drawing.ContextMenu=menu;
         pulse.Tick+=(_,_)=>
         {
             if(Bands.Intensity>0&&DateTimeOffset.UtcNow-bandAt>TimeSpan.FromMilliseconds(350)){Bands=AudioBands.Silent;UpdateHelp();}
@@ -201,7 +204,7 @@ public sealed class OrbWindow : PassiveWindow
     private void UpdateHelp()
     {
         var message=(status.Phase is Phase.Error or Phase.Throttled or Phase.Recovering or Phase.Blocked?status.Message:Flow.Reason)+(Flow.Queued>0?$" · Fila {Flow.Queued}/2":"")+(Flow.Incoming.Length>0?" · "+Flow.Incoming:"");
-        caption.Text=ShowingRing?FlowDrawing.Label(Scene,RemoteLimited):"";
+        caption.Text=HasTools?FlowDrawing.Label(Scene,RemoteLimited):"";
         if(recordingLabel.Length>0)
         {
             if(Scene==LensScene.RecordingTransition&&ShowingRing&&finishing)caption.Text="Finalizando";

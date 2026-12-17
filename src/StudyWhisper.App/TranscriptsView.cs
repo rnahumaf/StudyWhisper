@@ -5,7 +5,7 @@ namespace StudyWhisper.App;
 internal sealed class TranscriptsView : DockPanel
 {
     private readonly Func<IReadOnlyList<RecordingSnapshot>> load;
-    private readonly ComboBox sessions=new(){DisplayMemberPath=nameof(RecordingSnapshot.Label),MinHeight=32,VerticalContentAlignment=VerticalAlignment.Center};
+    private readonly ComboBox sessions=new(){MinHeight=34,VerticalContentAlignment=VerticalAlignment.Center};
     private readonly TextBox text=new(){IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,FontSize=13,Padding=new Thickness(2,6,4,4),BorderThickness=new Thickness(0)};
     private readonly TextBlock notice=Ui.Text("",12,Ui.Muted);
@@ -17,13 +17,19 @@ internal sealed class TranscriptsView : DockPanel
     private bool refreshing,loadingHistory,historyLoaded;
     private string historyError="";
 
-    public TranscriptsView(Func<IReadOnlyList<RecordingSnapshot>> load,Func<Task>? loadSaved=null)
+    public TranscriptsView(Func<IReadOnlyList<RecordingSnapshot>> load,Action clear,Func<Task>? loadSaved=null)
     {
         this.load=load;
+        Resources.Source=new Uri("/StudyWhisper;component/TranscriptStyles.xaml",UriKind.Relative);
+        Resources["Chevron"]=PanelIcons.Source("chevron-down",Ui.Accent);
+        Resources["Check"]=PanelIcons.Source("check",Ui.Accent);
+        TextSearch.SetTextPath(sessions,nameof(RecordingSnapshot.Label));
         AutomationProperties.SetName(sessions,"Transcrições salvas");
         AutomationProperties.SetName(text,"Transcrição");
         TextBlock.SetLineHeight(text,20);
         var content=new Grid();content.Children.Add(empty);content.Children.Add(text);
+        var delete=PanelIcons.Button("trash","Limpar transcrições…",clear);
+        SetDock(delete,Dock.Right);toolbar.Children.Add(delete);
         copy=PanelIcons.Button("copy","Copiar transcrição",Copy);
         SetDock(copy,Dock.Right);toolbar.Children.Add(copy);
         latest=PanelIcons.Button("arrow-down","Ir ao final da transcrição",()=>{text.Select(text.Text.Length,0);text.ScrollToEnd();});
@@ -31,6 +37,16 @@ internal sealed class TranscriptsView : DockPanel
         SetDock(latest,Dock.Right);toolbar.Children.Add(latest);
         text.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((_,_)=>UpdateLatest()));
         toolbar.Children.Add(sessions);
+        toolbar.SizeChanged+=(_,_)=>
+        {
+            var compact=toolbar.ActualWidth<350;
+            sessions.FontSize=compact?11:12;
+            foreach(var button in new[]{latest,copy,delete})
+            {
+                button.Width=compact?30:34;
+                button.Margin=compact?new Thickness(0,2,0,2):new Thickness(2);
+            }
+        };
         SetDock(toolbar,Dock.Top);Children.Add(toolbar);
         notice.Margin=new Thickness(1,3,1,6);
         SetDock(notice,Dock.Top);Children.Add(notice);Children.Add(content);
@@ -47,18 +63,27 @@ internal sealed class TranscriptsView : DockPanel
         };
     }
 
-    public void Refresh(string? selectId=null)
+    internal void HistoryChanged(bool cleared)
+    {
+        if(cleared)historyError="";
+        Refresh(selectLatest:true);
+    }
+
+    public void Refresh(bool selectLatest=false)
     {
         var previous=snapshots;
         snapshots=load();
-        var id=selectId??(sessions.SelectedItem as RecordingSnapshot)?.Id;
+        // The list is newest first. Preserve an explicit choice only within the current visit.
         refreshing=true;
         try
         {
             if(sessions.ItemsSource is null||!previous.Select(s=>(s.Id,s.State)).SequenceEqual(snapshots.Select(s=>(s.Id,s.State))))
+            {
+                var id=(sessions.SelectedItem as RecordingSnapshot)?.Id;
                 sessions.ItemsSource=snapshots;
-            var index=snapshots.ToList().FindIndex(s=>s.Id==id);
-            sessions.SelectedIndex=index>=0?index:snapshots.Count>0?0:-1;
+                if(!selectLatest&&id!=null)sessions.SelectedItem=snapshots.FirstOrDefault(s=>s.Id==id);
+            }
+            if(selectLatest||sessions.SelectedIndex<0)sessions.SelectedIndex=snapshots.Count>0?0:-1;
         }
         finally{refreshing=false;}
         Render();

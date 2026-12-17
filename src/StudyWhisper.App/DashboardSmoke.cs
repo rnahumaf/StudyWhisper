@@ -1,4 +1,5 @@
 using System.Windows.Automation;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 
 namespace StudyWhisper.App;
@@ -109,7 +110,9 @@ internal static class DashboardSmoke
         Named<RadioButton>(live,"Transcrição").IsChecked=true;await Idle();
         var pages=Named<TabControl>(live,"Navegação do painel");
         check("Changing capture mode opens the corresponding page",c.SelectedMode==StudyMode.Transcription&&pages.SelectedIndex==2);
+        var panelBounds=UiSmoke.ScreenBounds(live);
         Click(Named<Button>(live,"Iniciar transcrição"));await Idle();
+        check("Starting a recording keeps the open dashboard in place",UiSmoke.ScreenBounds(live)==panelBounds);
         check("Recording indicator and dashboard do not overlap",live.Top>=c.Orb.Top+c.Orb.ActualHeight-1||live.Left+live.ActualWidth<=c.Orb.Left+1);
         check("Start locks mode without disabling stop",c.RecordingActive&&!Named<RadioButton>(live,"Perguntas").IsEnabled&&Named<Button>(live,"Parar transcrição").IsEnabled);
         UiSmoke.Capture(live,Path.Combine(dir,"dashboard-recording.png"));
@@ -118,8 +121,118 @@ internal static class DashboardSmoke
         Click(Named<Button>(live,"Sobre"));await Idle();
         check("About preserves recording and the passive indicator",c.RecordingActive&&c.Orb.NoActivateVerified);
         await c.StopRecordingAsync();await Idle();
+        check("Stopping a recording keeps the open dashboard in place",UiSmoke.ScreenBounds(live)==panelBounds);
         check("Stopping from a detail page leaves controls usable",!c.Capturing&&live.About.IsVisible&&Named<Button>(live,"Iniciar transcrição").IsEnabled);
         live.Hide();
+        await CheckSavedHistory(dir,check);
+    }
+
+    private static async Task CheckSavedHistory(string dir,Action<string,bool> check)
+    {
+        var root=Directory.CreateTempSubdirectory("StudyWhisper-history-smoke-");
+        try
+        {
+            var journal=new RecordingJournal(Path.Combine(root.FullName,"recordings"));
+            var body=string.Join(Environment.NewLine,Enumerable.Repeat("As fases da Lua mudam ao longo do mês.",48));
+            for(var i=0;i<14;i++)
+            {
+                var id=journal.Create("demo");
+                journal.Append(id,new("text",DateTimeOffset.UtcNow,Text:body));
+                journal.Append(id,new("completed",DateTimeOffset.UtcNow));
+            }
+            using var c=new Controller(demo:true,smoke:true,dataRoot:root.FullName);
+            var foreground=PassiveWindow.GetForegroundWindow();
+            c.Orb.Show();await Idle();
+            var commands=((Border)c.Orb.Content).ContextMenu;
+            commands.PlacementTarget=c.Orb;
+            commands.Placement=PlacementMode.Bottom;
+            commands.IsOpen=true;await Idle();
+            check("Indicator offers separate conversation and transcript actions without activating the overlay",
+                commands.IsOpen&&c.Orb.NoActivateVerified&&PassiveWindow.GetForegroundWindow()==foreground&&
+                commands.Items.Cast<MenuItem>().Select(item=>item.Header).SequenceEqual(new[]{"Abrir painel","Limpar conversa","Limpar transcrições…","Sair"}));
+            commands.IsOpen=false;
+            c.SelectMode(StudyMode.Transcription);c.ShowPanel();
+            for(var i=0;i<100&&c.Recordings.Count<14;i++)await Task.Delay(10);
+            await Idle();
+            var w=Application.Current.Windows.OfType<DashboardWindow>().Single(d=>d.IsVisible);
+            var sessions=Named<ComboBox>(w,"Transcrições salvas");
+            var text=Named<TextBox>(w,"Transcrição");
+            var tabs=Named<TabControl>(w,"Navegação do painel");
+            var clear=Named<Button>(w,"Limpar transcrições…");
+            string? SelectedId()=>(sessions.SelectedItem as RecordingSnapshot)?.Id;
+            check("Opening saved history selects the newest session",sessions.Items.Count==14&&SelectedId()==c.Recordings[0].Id);
+            foreach(var (width,height) in new[]{(340,450),(420,720)})
+            {
+                w.Width=width;w.Height=height;await Idle();
+                sessions.Focus();sessions.IsDropDownOpen=true;await Idle();
+                var popup=(Popup)sessions.Template.FindName("PART_Popup",sessions);
+                var menu=Find<ScrollViewer>(popup.Child).Single();
+                var bar=Find<ScrollBar>(text).Single(b=>b.IsVisible);
+                check($"Compact picker and scroll targets fit {width}",Fits(w,clear)&&Fits(w,sessions)&&sessions.ActualHeight<=40&&
+                    popup.IsOpen&&menu.ScrollableHeight>0&&menu.ScrollableWidth==0&&bar.ActualWidth>=12&&
+                    Find<Border>(bar).Any(b=>b.Name=="Bar"&&Math.Abs(b.ActualWidth-6)<1));
+                menu.ScrollToEnd();await Idle();
+                check($"Saved sessions scroll to the last entry at {width}",menu.VerticalOffset>=menu.ScrollableHeight-1);
+                sessions.IsDropDownOpen=false;await Idle();
+                UiSmoke.Capture(w,Path.Combine(dir,$"transcripts-saved-{width}.png"));
+            }
+            sessions.SelectedIndex=4;w.RefreshData();await Idle();
+            check("Routine refresh respects a manual selection",sessions.SelectedIndex==4);
+            tabs.SelectedIndex=1;await Idle();tabs.SelectedIndex=2;await Idle();
+            check("Reopening the tab resets selection to the newest session",sessions.SelectedIndex==0);
+            sessions.SelectedIndex=3;w.Hide();
+            await c.StartRecordingAsync();c.SimulateFrame(new short[Vad.FrameSamples]);
+            var newest=c.Recordings[0].Id;
+            check("Deletion is unavailable during a recording",!c.CanClearRecordings);
+            var stopping=c.StopRecordingAsync();
+            check("Deletion stays unavailable while finalizing",!c.CanClearRecordings);
+            await stopping;c.ShowPanel();await Idle();
+            check("A session finished with the panel hidden opens with its own text",
+                SelectedId()==newest&&text.Text.Contains("mitose")&&sessions.Items.Count==15);
+            sessions.SelectedIndex=2;w.WindowState=WindowState.Minimized;await Idle();
+            w.WindowState=WindowState.Normal;await Idle();
+            check("Restoring the panel returns to the latest transcript",SelectedId()==newest);
+            c.Clear();
+            check("Clearing the conversation preserves saved transcripts",journal.ReadAll().Count==15&&sessions.Items.Count==15);
+
+            void OpenConfirmation(bool confirm)
+            {
+                w.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>
+                {
+                    var dialog=Application.Current.Windows.OfType<ClearTranscriptsDialog>().Single();
+                    if(confirm)Click(dialog.Delete);
+                    else
+                    {
+                        UiSmoke.Capture(dialog,Path.Combine(dir,"transcripts-confirm.png"));
+                        var button=new System.Windows.Automation.Peers.ButtonAutomationPeer(dialog.Cancel);
+                        ((System.Windows.Automation.Provider.IInvokeProvider)button).Invoke();
+                    }
+                }));
+                if(confirm)Click(clear);
+                else commands.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"Limpar transcrições…"))
+                    .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            }
+            OpenConfirmation(false);
+            check("Cancelling history deletion preserves the entire list",journal.ReadAll().Count==15&&sessions.Items.Count==15);
+            using(var held=File.Open(Path.Combine(root.FullName,"recordings",newest+".v2.jsonl"),FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                var loading=c.LoadSavedRecordingsAsync();
+                var failed=false;
+                try{await c.ClearRecordingsAsync();}
+                catch(IOException){failed=true;}
+                await loading;await Idle();
+                check("A locked journal remains visible without stale results from an earlier load",
+                    failed&&sessions.Items.Count==1&&SelectedId()==newest&&text.Text.Contains("mitose")&&journal.ReadAll().Count==1);
+            }
+            OpenConfirmation(true);await Idle();
+            check("Confirmed deletion clears the picker, text and journal",sessions.Items.Count==0&&!sessions.IsVisible&&
+                text.Text==""&&!text.IsVisible&&c.Recordings.Count==0&&journal.ReadAll().Count==0);
+            w.Hide();
+            using var reopened=new Controller(demo:true,smoke:true,dataRoot:root.FullName);
+            await reopened.LoadSavedRecordingsAsync();
+            check("Cleared transcripts do not return after reopening",reopened.Recordings.Count==0);
+        }
+        finally{root.Delete(true);}
     }
 
     private static async Task CheckReading(string dir,Action<string,bool> check)
@@ -134,7 +247,7 @@ internal static class DashboardSmoke
             var active=new RecordingSnapshot("fixture",start,"demo",RecordingState.Recording,items.ToArray(),"");
             return loaded.Task.IsCompleted?[active,active with{Id="older",Started=start.AddHours(-1),State=RecordingState.Completed}]:[active];
         }
-        var view=new TranscriptsView(Sessions,()=>loaded.Task);
+        var view=new TranscriptsView(Sessions,()=>{},()=>loaded.Task);
         var host=new Window{Width=340,Height=450,Content=view,ShowActivated=false,ShowInTaskbar=false};
         Ui.Style(host);
         try

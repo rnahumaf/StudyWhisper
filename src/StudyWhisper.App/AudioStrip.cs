@@ -29,7 +29,7 @@ internal sealed class AudioStrip : Grid
 
     internal AudioStrip()
     {
-        Height=StripHeight;Width=100;Background=Brushes.Transparent;Visibility=Visibility.Collapsed;
+        Height=StripHeight;Width=100;Background=Brushes.Transparent;
         var row=new Grid{Height=16,VerticalAlignment=VerticalAlignment.Bottom};
         live.Children.Add(lamp);live.Children.Add(to);
         follow=Ui.Button("Ao vivo →",()=>Seek(long.MaxValue));
@@ -41,7 +41,7 @@ internal sealed class AudioStrip : Grid
         row.Children.Add(from);row.Children.Add(live);row.Children.Add(follow);Children.Add(row);
         detail.PlacementTarget=this;
         AutomationProperties.SetName(this,"Destino do áudio captado");
-        AutomationProperties.SetHelpText(this,"Verde, enviado. Listrado, descartado. Pontilhado, pendente. Role ou arraste para rever. Ao vivo volta ao final.");
+        Bind(null);
         PreviewMouseWheel+=(_,e)=>{Scroll(e.Delta);e.Handled=true;};
         MouseLeftButtonDown+=(_,e)=>
         {
@@ -92,8 +92,10 @@ internal sealed class AudioStrip : Grid
     internal void Bind(AudioTimeline? timeline)
     {
         if(IsMouseCaptured)ReleaseMouseCapture();
-        HideDetail();source=timeline;pinnedEnd=null;View=null;
-        Visibility=source is null?Visibility.Collapsed:Visibility.Visible;
+        HideDetail();source=timeline;pinnedEnd=null;
+        IsHitTestVisible=source is not null;
+        AutomationProperties.SetHelpText(this,source is null?"Sem captura em andamento.":
+            "Verde, enviado. Listrado, descartado. Pontilhado, pendente. Role ou arraste para rever. Ao vivo volta ao final.");
         Refresh(false);
     }
     private static string Time(long sample,bool precise=false)
@@ -104,11 +106,10 @@ internal sealed class AudioStrip : Grid
     }
     internal void Refresh(bool capturing)
     {
-        if(source is null)return;
-        View=source.Read(pinnedEnd);
-        if(!Following)pinnedEnd=View.End;
-        from.Text=Time(View.Start);to.Text=Time(View.End);
-        lamp.Visibility=capturing&&View.Captured>0?Visibility.Visible:Visibility.Collapsed;
+        View=source?.Read(pinnedEnd);
+        if(!Following)pinnedEnd=View?.End;
+        from.Text=Time(View?.Start??0);to.Text=Time(View?.End??0);
+        lamp.Visibility=capturing&&View?.Captured>0?Visibility.Visible:Visibility.Collapsed;
         live.Visibility=Following?Visibility.Visible:Visibility.Collapsed;
         follow.Visibility=Following?Visibility.Collapsed:Visibility.Visible;
         UpdateDetail();
